@@ -1,0 +1,996 @@
+//! The application entity: everything the window shows, and the glue between
+//! the pure state crate, the providers, the audio engine, storage and Discord.
+//! Views live in `views/`; playback wiring in `playback.rs`; sign-ins,
+//! downloads and the local library in `services.rs`.
+
+use std::cell::RefCell;
+use std::collections::{HashMap, HashSet};
+use std::rc::Rc;
+use std::sync::Arc;
+use std::sync::atomic::AtomicBool;
+use std::time::{Duration, Instant};
+
+use gpui_kit::component::WindowExt as _;
+use gpui_kit::component::input::{InputEvent, InputState};
+use gpui_kit::component::notification::Notification;
+use gpui_kit::*;
+
+use audio::{Engine, Snapshot};
+use model::*;
+use providers::modules::{Manifest, ModuleEntry, ModuleTrack};
+use providers::spotify::SpotifyPlaylist;
+use providers::youtube::{Account, SearchFilter, YouTube};
+use state::queue::{QueueSource, SourceType};
+use state::scrobble::ScrobbleClock;
+use state::sleep::SleepTimer;
+use state::ui::{FullScreenPanel, History, LibrarySection, Route, SettingsSection, SidePanel};
+use state::{PlayerState, Settings, ThemePreference};
+use storage::{Database, SettingsStore};
+
+use crate::art::ArtCache;
+use crate::theme::{self, Palette};
+
+/// Search result scopes, as the web search page's segmented control.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub enum Scope {
+    All,
+    Songs,
+    Albums,
+    Artists,
+    Playlists,
+    Videos,
+    /// A pluggable module, by its URL key.
+    Module(String),
+}
+
+impl Scope {
+    pub fn label(&self, app: &Sonora) -> String {
+        match self {
+            Scope::All => "Top Results".into(),
+            Scope::Songs => "Songs".into(),
+            Scope::Albums => "Albums".into(),
+            Scope::Artists => "Artists".into(),
+            Scope::Playlists => "Playlists".into(),
+            Scope::Videos => "Videos".into(),
+            Scope::Module(url) => app.manifests.get(url).map(|m| m.display_name().to_string()).unwrap_or_else(|| "Module".into()),
+        }
+    }
+
+    pub fn filter(&self) -> Option<SearchFilter> {
+        match self {
+            Scope::Songs => Some(SearchFilter::Songs),
+            Scope::Albums => Some(SearchFilter::Albums),
+            Scope::Artists => Some(SearchFilter::Artists),
+            Scope::Playlists => Some(SearchFilter::CommunityPlaylists),
+            Scope::Videos => Some(SearchFilter::Videos),
+            _ => None,
+        }
+    }
+}
+
+/// What a route shows once loaded.
+pub enum Page {
+    Loading,
+    Failed(String),
+    Home(HomePage),
+    Browse(BrowsePage),
+    Categories(Vec<CategoryGroup>),
+    Album(AlbumPage),
+    Artist(ArtistPage),
+    Playlist(PlaylistPage),
+    Search(SearchResults),
+    ModuleSearch(Vec<ModuleTrack>),
+    /// Local files, downloads and history: a plain track list.
+    Tracks { title: String, tracks: Vec<Track> },
+    SpotifyHome(Vec<SpotifyPlaylist>),
+    SpotifyPlaylist { playlist: SpotifyPlaylist, tracks: Vec<Track>, matching: bool },
+}
+
+/// A draggable control: seek bars, volume, EQ bands, speed, crossfade.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Knob {
+    Seek,
+    FullSeek,
+    Volume,
+    FullVolume,
+    Speed,
+    Crossfade,
+    Preamp,
+    Eq(usize),
+}
+
+impl Knob {
+    pub fn vertical(self) -> bool {
+        matches!(self, Knob::Eq(_) | Knob::Preamp)
+    }
+}
+
+pub enum LyricsState {
+    /// Asking; with each source's progress for the picker.
+    Loading,
+    Ready(Option<providers::lyrics::LyricsResult>),
+}
+
+#[derive(Clone, Debug)]
+pub enum DownloadState {
+    Running(f32),
+    Done,
+    Failed,
+}
+
+/// Account state the sidebar and Settings › Account show.
+#[derive(Default)]
+pub struct Accounts {
+    pub youtube: Option<Account>,
+    pub google_code: Option<auth::google::DeviceCode>,
+    pub google_cancel: Option<Arc<AtomicBool>>,
+    pub spotify_name: Option<String>,
+    pub spotify_busy: bool,
+    pub lastfm_user: Option<String>,
+    pub listenbrainz_user: Option<String>,
+    /// The OAuth refresh loop runs once, however often accounts reconnect.
+    pub refresh_loop: bool,
+    /// Bumped per `connect_accounts`; an older answer is ignored.
+    pub generation: u64,
+    /// Failed account checks in a row (a dropped request is retried before it's shown).
+    pub retries: u32,
+}
+
+pub struct Sonora {
+    pub focus: FocusHandle,
+    pub settings: Settings,
+    store: SettingsStore,
+    pub db: Arc<Database>,
+    pub yt: Arc<YouTube>,
+    pub engine: Option<Arc<Engine>>,
+    pub engine_error: Option<String>,
+    pub player: PlayerState,
+    pub snapshot: Snapshot,
+    pub history: History,
+    pub pages: HashMap<String, Page>,
+    pub scope: Scope,
+    pub art: ArtCache,
+    pub palette: Palette,
+    pub side_panel: Option<SidePanel>,
+    pub full_screen: Option<FullScreenPanel>,
+    pub nerd_stats_open: bool,
+    pub search_input: Entity<InputState>,
+    pub suggestions: Option<Suggestions>,
+    suggest_seq: u64,
+    pub fields: HashMap<&'static str, Entity<InputState>>,
+    pub drag: Option<(Knob, f32)>,
+    pub knob_bounds: Rc<RefCell<HashMap<Knob, Bounds<Pixels>>>>,
+    pub page_scroll: ScrollHandle,
+    pub sleep: SleepTimer,
+    pub scrobble: ScrobbleClock,
+    /// The track the scrobble clock is timing (the queue may have moved on).
+    pub scrobble_track: Option<(String, Track)>,
+    /// What the playhead last drew as: (whole seconds, seek-line step).
+    pub playhead_drawn: (u64, u32),
+    /// When the timed play was paused, to say "now playing" again on resume.
+    pub scrobble_paused_at: Option<Instant>,
+    /// The window's device pixels per logical pixel (artwork is decoded to it).
+    pub display_scale: f32,
+    pub presence: Option<discord_rpc::Presence>,
+    pub presence_sent: Option<String>,
+    pub lyrics: HashMap<String, LyricsState>,
+    pub stats: Option<StreamStats>,
+    pub load_seq: u64,
+    pub prepared_next: Option<String>,
+    pub accounts: Accounts,
+    /// The browser-extension bridge (None when its port was busy).
+    pub bridge: Option<auth::bridge::Bridge>,
+    pub bridge_error: Option<String>,
+    pub liked: HashSet<String>,
+    pub downloads: HashMap<String, DownloadState>,
+    pub scan_status: Option<String>,
+    pub modules: Vec<ModuleEntry>,
+    pub manifests: HashMap<String, Manifest>,
+    /// Module tracks by the queue id they play under (`module:<n>`).
+    pub module_tracks: HashMap<String, (ModuleEntry, ModuleTrack)>,
+    pub devices: Vec<String>,
+    pub toasts: Vec<(bool, String)>,
+    pub last_presence_publish: u64,
+    pub dialog: Option<crate::views::dialogs::DialogRequest>,
+    pub lyric_view: crate::views::lyrics::LyricView,
+    pub fs: crate::views::full_screen::FullScreenMotion,
+    /// The window's separately drawn parts (see `views::hosts`).
+    pub hosts: Option<crate::views::hosts::Hosts>,
+    /// Each shelf's sideways position, by shelf key.
+    pub shelf_scroll: HashMap<SharedString, crate::views::shelf::ShelfMotion>,
+    /// Set while drawing the page when something on it still moves.
+    pub page_frames: bool,
+    /// The colour the page under the current view is tinted with, and whether it is dark.
+    pub page_tint: Option<(Hsla, bool)>,
+    /// The page's content width, side gutter, and the window's width and height.
+    pub page_layout: (f32, f32, f32, f32),
+    /// Apple Music's artist art, by normalised name (None: Apple has none).
+    pub apple_art: HashMap<String, Option<providers::apple::AppleArtistArt>>,
+    /// Which side panel is showing and since when, for its slide-in.
+    pub side_panel_shown: Option<(state::ui::SidePanel, Instant)>,
+    /// The pill moving aside for the side panel: towards open?, from where (0..1), since when.
+    pub pill_aside: (bool, f32, Instant),
+    /// An Up Next row being dragged, and the row it would land on.
+    pub queue_drag: Option<usize>,
+    pub queue_drop: Option<usize>,
+    /// A provider picked by hand for a track (video id → source id).
+    pub lyric_picked: HashMap<String, String>,
+    /// How each source answered for a track, for the picker (video id → source → state).
+    pub lyric_source_states: Arc<parking_lot::Mutex<HashMap<String, HashMap<String, providers::lyrics::SourceState>>>>,
+    /// When the engine's position was last read, to date it for the lyric clock.
+    pub position_at: Instant,
+    /// Bumped on every seek and track load: the lyric clock jumps instead of gliding.
+    pub seek_epoch: u64,
+    /// A seek the engine hasn't reported landing yet: where to, and when.
+    pub pending_seek: Option<(f64, Instant)>,
+    pub pulses: crate::views::transport::Pulses,
+    pub volume_open: bool,
+    pub full_screen_opened: std::time::Instant,
+    /// Bumped whenever the volume level opens or closes, to replay its slide.
+    pub volume_version: u32,
+    volume_hovered: bool,
+    _subs: Vec<Subscription>,
+}
+
+pub fn now_ms() -> u64 {
+    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_millis() as u64).unwrap_or(0)
+}
+
+pub fn page_key(route: &Route, scope: &Scope) -> String {
+    match route {
+        Route::Search { query } if !query.is_empty() => format!("{route:?}{scope:?}"),
+        _ => format!("{route:?}"),
+    }
+}
+
+impl Sonora {
+    pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let dir = storage::data_dir();
+        let store = SettingsStore::new(&dir);
+        let settings = store.load();
+        let db = Arc::new(Database::open(&dir.join("library.db")).unwrap_or_else(|e| {
+            log::error!("library database: {e:#}; using a temporary one");
+            Database::in_memory().expect("in-memory database")
+        }));
+        let yt = Arc::new(YouTube::new(&settings.content.language, &settings.content.region));
+
+        let (engine, engine_error) = match Engine::new(settings.playback.output_device.clone()) {
+            Ok(e) => (Some(Arc::new(e)), None),
+            Err(e) => (None, Some(format!("{e:#}"))),
+        };
+
+        let search_input = cx.new(|cx| InputState::new(window, cx).placeholder("Artists, Songs, Lyrics, and More"));
+        let mut subs = vec![cx.subscribe_in(&search_input, window, Self::on_search_input)];
+
+        let mut fields = HashMap::new();
+        for (key, placeholder) in [
+            ("library_folder", "Add a folder path, e.g. C:\\Users\\you\\Music"),
+            ("download_folder", "Download folder"),
+            ("module_url", "Module URL"),
+            ("cookie", "Cookie header from a signed-in music.youtube.com tab"),
+            ("listenbrainz", "ListenBrainz user token"),
+            ("lastfm_key", "Last.fm API key"),
+            ("lastfm_secret", "Last.fm shared secret"),
+            ("spicy_key", "Spicy Lyrics developer key"),
+            ("spotify_client", "Spotify app client ID"),
+            ("google_client_id", "Google OAuth client ID (TV & limited input)"),
+            ("google_client_secret", "Google OAuth client secret"),
+            ("language", "Language, e.g. en"),
+            ("region", "Region, e.g. US"),
+            ("sleep_custom", "Minutes (5–240)"),
+        ] {
+            let input = cx.new(|cx| InputState::new(window, cx).placeholder(placeholder));
+            fields.insert(key, input);
+        }
+        let _ = &mut subs;
+
+        let palette = Palette::for_mode(resolve_dark(&settings.appearance.theme, window));
+        let mut player = PlayerState::default();
+        player.shuffle = settings.playback.shuffle;
+        player.repeat = settings.playback.repeat;
+        player.autoplay = settings.playback.autoplay;
+
+        let modules: Vec<ModuleEntry> = storage::Secrets.get_json("modules").unwrap_or_default();
+
+        let mut app = Self {
+            focus: cx.focus_handle(),
+            settings,
+            store,
+            db,
+            yt,
+            engine,
+            engine_error,
+            player,
+            snapshot: Snapshot::default(),
+            history: History::default(),
+            pages: HashMap::new(),
+            scope: Scope::All,
+            art: ArtCache::default(),
+            palette,
+            side_panel: None,
+            full_screen: None,
+            nerd_stats_open: false,
+            search_input,
+            suggestions: None,
+            suggest_seq: 0,
+            fields,
+            drag: None,
+            knob_bounds: Rc::new(RefCell::new(HashMap::new())),
+            page_scroll: ScrollHandle::new(),
+            sleep: SleepTimer::default(),
+            scrobble: ScrobbleClock::default(),
+            scrobble_track: None,
+            playhead_drawn: (u64::MAX, 0),
+            scrobble_paused_at: None,
+            display_scale: 1.0,
+            presence: None,
+            presence_sent: None,
+            lyrics: HashMap::new(),
+            stats: None,
+            load_seq: 0,
+            prepared_next: None,
+            accounts: Accounts::default(),
+            bridge: None,
+            bridge_error: None,
+            liked: HashSet::new(),
+            downloads: HashMap::new(),
+            scan_status: None,
+            modules,
+            manifests: HashMap::new(),
+            module_tracks: HashMap::new(),
+            devices: audio::output_devices(),
+            toasts: Vec::new(),
+            last_presence_publish: 0,
+            dialog: None,
+            lyric_view: Default::default(),
+            fs: Default::default(),
+            hosts: None,
+            shelf_scroll: HashMap::new(),
+            page_frames: false,
+            page_tint: None,
+            page_layout: (900.0, 40.0, 1280.0, 800.0),
+            apple_art: HashMap::new(),
+            side_panel_shown: None,
+            pill_aside: (false, 0.0, Instant::now()),
+            queue_drag: None,
+            queue_drop: None,
+            lyric_picked: HashMap::new(),
+            lyric_source_states: Default::default(),
+            position_at: Instant::now(),
+            seek_epoch: 0,
+            pending_seek: None,
+            pulses: Default::default(),
+            volume_open: false,
+            full_screen_opened: std::time::Instant::now(),
+            volume_version: 0,
+            volume_hovered: false,
+            _subs: subs,
+        };
+        theme::apply(&app.palette, Some(window), cx);
+        app.apply_engine_settings();
+        app.restore_session();
+        app.start_bridge();
+        app.connect_accounts(cx);
+        // Development aid: `SONORA_DEV_PLAYER=1` opens the player and starts
+        // the restored track, to watch its motion without clicking;
+        // `SONORA_DEV_PLAYER=pill` only starts it.
+        if let Some(dev) = std::env::var_os("SONORA_DEV_PLAYER") {
+            let full = dev != "pill";
+            cx.spawn(async move |this, cx| {
+                cx.background_executor().timer(std::time::Duration::from_secs(3)).await;
+                let _ = this.update(cx, |this, cx| {
+                    this.play_pause(cx);
+                    if full {
+                        this.open_full_screen(cx);
+                    }
+                });
+            })
+            .detach();
+        }
+        providers::lyrics::providers::set_spicy_lyrics_key(storage::Secrets.get(crate::services::KEY_SPICY_LYRICS));
+        app.connect_modules(cx);
+        app.sync_presence_worker();
+        if app.settings.library.scan_on_start && !app.settings.library.folders.is_empty() {
+            app.scan_library(cx);
+        }
+        app.ensure_page(cx);
+        app.start_ticker(cx);
+        window.focus(&app.focus, cx);
+        app
+    }
+
+    // ---- settings ------------------------------------------------------------------
+
+    pub fn update_settings(&mut self, cx: &mut Context<Self>, edit: impl FnOnce(&mut Settings)) {
+        let before_locale = (self.settings.content.language.clone(), self.settings.content.region.clone());
+        edit(&mut self.settings);
+        if let Err(e) = self.store.save(&self.settings) {
+            self.toast_error(format!("Couldn't save settings: {e:#}"));
+        }
+        self.apply_engine_settings();
+        self.sync_presence_worker();
+        self.player.autoplay = self.settings.playback.autoplay;
+        let locale = (self.settings.content.language.clone(), self.settings.content.region.clone());
+        if before_locale != locale {
+            self.yt.set_locale(&locale.0, &locale.1);
+            self.pages.clear();
+            self.ensure_page(cx);
+        }
+        self.presence_sent = None;
+        cx.notify();
+    }
+
+    pub fn apply_engine_settings(&self) {
+        let Some(engine) = &self.engine else { return };
+        let p = &self.settings.playback;
+        engine.set_volume(p.output_gain());
+        engine.set_dsp(audio::Dsp { speed: p.speed, keep_pitch: p.keep_pitch, skip_silence: p.skip_silence, normalize: p.normalize });
+        engine.set_transition(if p.automix {
+            audio::Transition::Automix { bars: p.automix_bars, fallback_sec: if p.crossfade_sec > 0.0 { p.crossfade_sec } else { 6.0 } }
+        } else if p.crossfade_sec > 0.0 {
+            audio::Transition::Crossfade(p.crossfade_sec)
+        } else {
+            audio::Transition::Gapless
+        });
+        let eq = &p.equalizer;
+        engine.set_equalizer(eq.enabled, &state::EQ_BANDS_HZ, &eq.bands_db, eq.preamp_db);
+    }
+
+    // ---- toasts --------------------------------------------------------------------
+
+    pub fn toast(&mut self, text: impl Into<String>) {
+        self.toasts.push((false, text.into()));
+    }
+
+    pub fn toast_error(&mut self, text: impl Into<String>) {
+        self.toasts.push((true, text.into()));
+    }
+
+    pub fn flush_toasts(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        for (error, text) in self.toasts.drain(..) {
+            let note = if error { Notification::error(text) } else { Notification::info(text) };
+            window.push_notification(note, cx);
+        }
+    }
+
+    // ---- background work -------------------------------------------------------------
+
+    /// Runs blocking work (network, disk) off the UI thread, then `done` on it.
+    pub fn bg<T: Send + 'static>(
+        &self,
+        cx: &mut Context<Self>,
+        work: impl FnOnce() -> T + Send + 'static,
+        done: impl FnOnce(&mut Self, T, &mut Context<Self>) + 'static,
+    ) {
+        cx.spawn(async move |this, cx| {
+            let out = cx.background_executor().spawn(async move { work() }).await;
+            let _ = this.update(cx, |this, cx| {
+                done(this, out, cx);
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    fn start_ticker(&self, cx: &mut Context<Self>) {
+        cx.spawn(async move |this, cx| {
+            loop {
+                cx.background_executor().timer(Duration::from_millis(100)).await;
+                if this.update(cx, |this, cx| this.tick(cx)).is_err() {
+                    break;
+                }
+            }
+        })
+        .detach();
+    }
+
+    // ---- artwork ---------------------------------------------------------------------
+
+    /// The decoded artwork for `url`, starting a fetch the first time it is asked for.
+    /// Artwork for drawing at most `width` logical pixels across: decoded no
+    /// larger than that at the display's scale, to keep memory down. `None`
+    /// until it has loaded.
+    pub fn artwork(&mut self, url: &str, width: f32, cx: &mut Context<Self>) -> Option<crate::art::Decoded> {
+        if url.is_empty() {
+            return None;
+        }
+        let max_px = crate::art::size_step((width * self.display_scale.max(1.0)).ceil() as u32);
+        let key = crate::art::ArtCache::key(url, max_px);
+        if let Some(d) = self.art.get(&key) {
+            return Some(d);
+        }
+        if self.art.claim(&key) {
+            let u = url.to_string();
+            self.bg(cx, move || crate::art::load(&u, max_px), move |this, decoded, cx| {
+                for image in this.art.finish(&key, decoded) {
+                    cx.drop_image(image, None);
+                }
+            });
+        }
+        None
+    }
+
+    // ---- navigation ------------------------------------------------------------------
+
+    pub fn route(&self) -> &Route {
+        self.history.current()
+    }
+
+    pub fn navigate(&mut self, route: Route, cx: &mut Context<Self>) {
+        if &route == self.route() {
+            self.page_scroll.set_offset(point(px(0.0), px(0.0)));
+            return;
+        }
+        self.history.remember_scroll(f32::from(-self.page_scroll.offset().y));
+        self.history.push(route);
+        self.full_screen = None;
+        self.fs.closing = None;
+        self.page_scroll.set_offset(point(px(0.0), px(0.0)));
+        self.ensure_page(cx);
+        cx.notify();
+    }
+
+    /// The settings cog again: back to the last page that wasn't settings.
+    pub fn leave_settings(&mut self, cx: &mut Context<Self>) {
+        let target = self.history.last_matching(|r| !r.is_settings()).unwrap_or(Route::Home);
+        self.navigate(target, cx);
+    }
+
+    /// Where the search page's field starts, for the suggestions under it.
+    pub fn search_field_left(&self, window: &Window) -> Pixels {
+        let width = window.viewport_size().width;
+        let panel = if self.side_panel.is_some() && self.full_screen.is_none() { px(crate::theme::size::SIDE_PANEL) } else { px(0.0) };
+        let gutter = if width > px(1000.0) { crate::theme::size::GUTTER } else { crate::theme::size::GUTTER_NARROW };
+        let nav = px(crate::theme::size::NAV_WIDTH);
+        let inner = (width - nav - panel - px(gutter * 2.0)).max(px(0.0));
+        let field = inner.min(px(492.0));
+        nav + px(gutter) + (inner - field) / 2.0
+    }
+
+    /// Reveals the volume level (hovering the speaker, scrolling, keys).
+    pub fn open_volume(&mut self, cx: &mut Context<Self>) {
+        if !self.volume_open {
+            self.volume_open = true;
+            self.volume_version += 1;
+            cx.notify();
+        }
+    }
+
+    /// The pointer entering or leaving the pill's actions: leaving closes the
+    /// level after a moment's grace (web `VOLUME_LEAVE_GRACE_MS`, 450ms).
+    pub fn hover_volume_group(&mut self, hovered: bool, cx: &mut Context<Self>) {
+        self.volume_hovered = hovered;
+        if hovered || !self.volume_open {
+            return;
+        }
+        cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(std::time::Duration::from_millis(450)).await;
+            let _ = this.update(cx, |this, cx| {
+                if !this.volume_hovered && this.volume_open && !matches!(this.drag, Some((Knob::Volume, _))) {
+                    this.volume_open = false;
+                    this.volume_version += 1;
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
+    }
+
+    pub fn open_full_screen(&mut self, cx: &mut Context<Self>) {
+        if self.player.now_playing.is_some() {
+            if self.full_screen.is_some() && self.fs.closing.is_none() {
+                return;
+            }
+            self.fs.closing = None;
+            self.fs.close_from = None;
+            self.full_screen = Some(state::ui::FullScreenPanel::Lyrics);
+            self.full_screen_opened = std::time::Instant::now();
+            if let Some(t) = self.player.current().map(|e| e.track.clone()) {
+                self.fetch_lyrics(&t, cx);
+            }
+            cx.notify();
+        }
+    }
+
+    /// The query of the last search, so Search returns to it.
+    pub fn last_search(&self) -> String {
+        match self.history.last_matching(|r| matches!(r, Route::Search { .. })) {
+            Some(Route::Search { query }) => query,
+            _ => String::new(),
+        }
+    }
+
+    /// The account's playlists for the sidebar, loading them once.
+    pub fn sidebar_playlists(&mut self, cx: &mut Context<Self>) -> Vec<(String, String)> {
+        let route = Route::Library { section: LibrarySection::Playlists };
+        let key = page_key(&route, &self.scope);
+        if !self.pages.contains_key(&key) {
+            self.load_route(route, cx);
+        }
+        match self.pages.get(&key) {
+            Some(Page::Browse(b)) => b
+                .shelves
+                .iter()
+                .flat_map(|s| s.items.iter())
+                .chain(b.grid.iter())
+                .filter(|i| i.kind == model::ItemKind::Playlist && i.id != "LM" && !i.id.is_empty())
+                .map(|i| (i.id.clone(), i.title.clone()))
+                .collect(),
+            _ => Vec::new(),
+        }
+    }
+
+    /// The Spotify playlists for the sidebar, loading them once.
+    pub fn sidebar_spotify_playlists(&mut self, cx: &mut Context<Self>) -> Vec<(String, String)> {
+        let key = page_key(&Route::Spotify, &self.scope);
+        if !self.pages.contains_key(&key) {
+            self.pages.insert(key.clone(), Page::Loading);
+            self.load_spotify_home(cx);
+        }
+        match self.pages.get(&key) {
+            Some(Page::SpotifyHome(list)) => list.iter().map(|p| (p.id.clone(), p.name.clone())).collect(),
+            _ => Vec::new(),
+        }
+    }
+
+    pub fn go_back(&mut self, cx: &mut Context<Self>) {
+        if self.history.back() {
+            self.ensure_page(cx);
+            self.page_scroll.set_offset(point(px(0.0), px(-self.history.scroll())));
+            cx.notify();
+        }
+    }
+
+    pub fn go_forward(&mut self, cx: &mut Context<Self>) {
+        if self.history.forward() {
+            self.ensure_page(cx);
+            self.page_scroll.set_offset(point(px(0.0), px(-self.history.scroll())));
+            cx.notify();
+        }
+    }
+
+    pub fn reload(&mut self, cx: &mut Context<Self>) {
+        let key = page_key(self.route(), &self.scope);
+        self.pages.remove(&key);
+        self.ensure_page(cx);
+        cx.notify();
+    }
+
+    /// Loads what the current route shows, unless it is cached.
+    pub fn ensure_page(&mut self, cx: &mut Context<Self>) {
+        let route = self.route().clone();
+        self.load_route(route, cx);
+    }
+
+    /// Loads what `route` shows into the page cache, unless it is cached.
+    pub fn load_route(&mut self, route: Route, cx: &mut Context<Self>) {
+        let key = page_key(&route, &self.scope);
+        if matches!(route, Route::Settings | Route::SettingsPage { .. } | Route::Debug) || self.pages.contains_key(&key) {
+            return;
+        }
+        self.pages.insert(key.clone(), Page::Loading);
+        let yt = self.yt.clone();
+        let db = self.db.clone();
+        let finish = move |this: &mut Self, page: anyhow::Result<Page>, _: &mut Context<Self>| {
+            this.pages.insert(key, page.unwrap_or_else(|e| Page::Failed(format!("{e:#}"))));
+        };
+        match route {
+            Route::Home => self.bg(cx, move || yt.home().map(Page::Home), finish),
+            Route::New => self.bg(cx, move || yt.new_releases().map(Page::Browse), finish),
+            Route::Search { query } if query.is_empty() => self.bg(cx, move || yt.moods_and_genres().map(Page::Categories), finish),
+            Route::Search { query } => match self.scope.clone() {
+                Scope::Module(url) => {
+                    let entry = self.modules.iter().find(|m| m.url == url).cloned();
+                    self.bg(
+                        cx,
+                        move || {
+                            let entry = entry.ok_or_else(|| anyhow::anyhow!("That module was removed"))?;
+                            let tracks = providers::modules::Module::connect(entry)?.search(&query)?;
+                            Ok(Page::ModuleSearch(tracks))
+                        },
+                        finish,
+                    )
+                }
+                scope => {
+                    let filter = scope.filter();
+                    self.bg(cx, move || yt.search(&query, filter).map(Page::Search), finish)
+                }
+            },
+            Route::Album { id } => self.bg(cx, move || yt.album(&id).map(Page::Album), finish),
+            Route::Artist { id } => self.bg(cx, move || yt.artist(&id).map(Page::Artist), finish),
+            Route::Playlist { id } => self.bg(cx, move || yt.playlist(&id).map(Page::Playlist), finish),
+            Route::Browse { id, params } => self.bg(cx, move || yt.browse_page(&id, params.as_deref()).map(Page::Browse), finish),
+            Route::Library { section } => match section {
+                LibrarySection::Local => self.bg(
+                    cx,
+                    move || {
+                        let mut tracks: Vec<Track> = db.local_tracks()?.iter().filter(|t| t.source_id.is_none()).map(|t| t.to_track()).collect();
+                        tracks.sort_by(|a, b| a.artist_line().to_lowercase().cmp(&b.artist_line().to_lowercase()).then(a.index.cmp(&b.index)));
+                        Ok(Page::Tracks { title: "Local Files".into(), tracks })
+                    },
+                    finish,
+                ),
+                LibrarySection::Downloads => self.bg(
+                    cx,
+                    move || Ok(Page::Tracks { title: "Downloads".into(), tracks: db.downloads()?.iter().map(|t| t.to_track()).collect() }),
+                    finish,
+                ),
+                LibrarySection::History => self.bg(
+                    cx,
+                    move || Ok(Page::Tracks { title: "History".into(), tracks: db.history(500)?.into_iter().map(|h| h.track).collect() }),
+                    finish,
+                ),
+                other => {
+                    let id = other.browse_id().unwrap_or("FEmusic_liked_playlists").to_string();
+                    let signed_in = yt.signed_in();
+                    self.bg(
+                        cx,
+                        move || {
+                            if !signed_in {
+                                anyhow::bail!("Sign in to YouTube Music in Settings › Account to see your library.");
+                            }
+                            yt.library(&id).map(Page::Browse)
+                        },
+                        finish,
+                    )
+                }
+            },
+            Route::Spotify => self.load_spotify_home(cx),
+            Route::SpotifyPlaylist { id } => self.load_spotify_playlist(id, cx),
+            Route::Settings | Route::SettingsPage { .. } | Route::Debug => {}
+        }
+    }
+
+    // ---- search ----------------------------------------------------------------------
+
+    fn on_search_input(&mut self, input: &Entity<InputState>, event: &InputEvent, _: &mut Window, cx: &mut Context<Self>) {
+        match event {
+            InputEvent::Change => {
+                let text = input.read(cx).value().to_string();
+                self.suggest_seq += 1;
+                let seq = self.suggest_seq;
+                if text.trim().is_empty() {
+                    self.suggestions = None;
+                    cx.notify();
+                    return;
+                }
+                let yt = self.yt.clone();
+                cx.spawn(async move |this, cx| {
+                    cx.background_executor().timer(Duration::from_millis(180)).await;
+                    let still = this.update(cx, |this, _| this.suggest_seq == seq).unwrap_or(false);
+                    if !still {
+                        return;
+                    }
+                    let s = cx.background_executor().spawn(async move { yt.suggestions(&text) }).await;
+                    let _ = this.update(cx, |this, cx| {
+                        if this.suggest_seq == seq {
+                            this.suggestions = s.ok();
+                            cx.notify();
+                        }
+                    });
+                })
+                .detach();
+            }
+            InputEvent::PressEnter { .. } => {
+                let q = input.read(cx).value().trim().to_string();
+                self.submit_search(q, cx);
+            }
+            _ => {}
+        }
+    }
+
+    pub fn submit_search(&mut self, query: String, cx: &mut Context<Self>) {
+        self.suggestions = None;
+        self.suggest_seq += 1;
+        if let Route::Search { query: current } = self.route() {
+            if current == &query {
+                return;
+            }
+            if !current.is_empty() {
+                self.history.replace(Route::Search { query });
+                self.ensure_page(cx);
+                cx.notify();
+                return;
+            }
+        }
+        self.navigate(Route::Search { query }, cx);
+    }
+
+    pub fn set_scope(&mut self, scope: Scope, cx: &mut Context<Self>) {
+        self.scope = scope;
+        self.ensure_page(cx);
+        cx.notify();
+    }
+
+    pub fn set_search_text(&mut self, text: &str, window: &mut Window, cx: &mut Context<Self>) {
+        self.search_input.update(cx, |s, cx| s.set_value(text.to_string(), window, cx));
+    }
+
+    pub fn field_value(&self, key: &str, cx: &App) -> String {
+        self.fields.get(key).map(|f| f.read(cx).value().trim().to_string()).unwrap_or_default()
+    }
+
+    pub fn clear_field(&self, key: &str, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(f) = self.fields.get(key) {
+            f.update(cx, |s, cx| s.set_value(String::new(), window, cx));
+        }
+    }
+
+    // ---- playing from pages ----------------------------------------------------------
+
+    pub fn play_list(&mut self, tracks: &[Track], start: usize, source: QueueSource, cx: &mut Context<Self>) {
+        let tracks = self.filter_explicit(tracks);
+        if tracks.is_empty() {
+            return;
+        }
+        let start = start.min(tracks.len() - 1);
+        if let Some(at) = self.player.play_tracks(&tracks, start, source) {
+            self.begin(at, true, cx);
+        }
+    }
+
+    pub fn shuffle_list(&mut self, tracks: &[Track], source: QueueSource, cx: &mut Context<Self>) {
+        if !self.player.shuffle {
+            self.player.toggle_shuffle();
+        }
+        let n = tracks.len();
+        if n == 0 {
+            return;
+        }
+        let start = (now_ms() as usize) % n;
+        self.play_list(tracks, start, source, cx);
+    }
+
+    pub fn play_item(&mut self, item: &MusicItem, source: QueueSource, cx: &mut Context<Self>) {
+        match item.kind {
+            ItemKind::Album => self.navigate(Route::Album { id: item.id.clone() }, cx),
+            ItemKind::Playlist | ItemKind::Podcast => self.navigate(Route::Playlist { id: item.id.clone() }, cx),
+            ItemKind::Artist => self.navigate(Route::Artist { id: item.id.clone() }, cx),
+            ItemKind::SpotifyPlaylist => self.navigate(Route::SpotifyPlaylist { id: item.id.clone() }, cx),
+            _ => {
+                if let Some(t) = item.as_track() {
+                    let at = self.player.play_track(t, source);
+                    self.begin(at, true, cx);
+                }
+            }
+        }
+    }
+
+    pub fn filter_explicit(&self, tracks: &[Track]) -> Vec<Track> {
+        if self.settings.content.hide_explicit {
+            tracks.iter().filter(|t| !t.explicit).cloned().collect()
+        } else {
+            tracks.to_vec()
+        }
+    }
+
+    pub fn source(title: &str, kind: SourceType, id: Option<&str>) -> QueueSource {
+        QueueSource { title: title.to_string(), kind, id: id.map(String::from) }
+    }
+
+    pub fn play_next(&mut self, track: Track, cx: &mut Context<Self>) {
+        let first = self.player.current().is_none();
+        self.player.insert_user(&[track], None, true);
+        if first {
+            self.begin(0, true, cx);
+        } else {
+            self.prepared_next = None;
+            self.prepare_next(cx);
+            self.toast("Playing next");
+        }
+        cx.notify();
+    }
+
+    pub fn add_to_queue(&mut self, track: Track, cx: &mut Context<Self>) {
+        let first = self.player.current().is_none();
+        self.player.insert_user(&[track], None, false);
+        if first {
+            self.begin(0, true, cx);
+        } else {
+            self.prepared_next = None;
+            self.prepare_next(cx);
+            self.toast("Added to queue");
+        }
+        cx.notify();
+    }
+
+    pub fn start_radio(&mut self, track: Track, cx: &mut Context<Self>) {
+        if !self.player.start_radio(&track) {
+            self.begin(0, true, cx);
+        }
+        let yt = self.yt.clone();
+        let id = track.video_id.clone();
+        self.bg(cx, move || yt.radio(&id), move |this, res, cx| match res {
+            Ok(list) => {
+                this.player.append_radio(&track, list, state::queue::Tier::Context);
+                this.prepared_next = None;
+                this.prepare_next(cx);
+            }
+            Err(e) => this.toast_error(format!("Couldn't start the station: {e:#}")),
+        });
+    }
+
+    pub fn toggle_like(&mut self, video_id: String, cx: &mut Context<Self>) {
+        let liked = !self.liked.contains(&video_id);
+        if liked {
+            self.liked.insert(video_id.clone());
+        } else {
+            self.liked.remove(&video_id);
+        }
+        if !self.yt.signed_in() {
+            self.toast("Favourites sync once you sign in to YouTube Music.");
+            return;
+        }
+        let yt = self.yt.clone();
+        self.bg(cx, move || yt.set_liked(&video_id, liked), |this, res, _| {
+            if let Err(e) = res {
+                this.toast_error(format!("Couldn't update favourites: {e:#}"));
+            }
+        });
+    }
+
+    pub fn add_to_playlist(&mut self, playlist_id: String, title: String, video_id: String, cx: &mut Context<Self>) {
+        let yt = self.yt.clone();
+        self.bg(cx, move || yt.add_to_playlist(&playlist_id, &video_id), move |this, res, _| match res {
+            Ok(()) => this.toast(format!("Added to {title}")),
+            Err(e) => this.toast_error(format!("Couldn't add to {title}: {e:#}")),
+        });
+    }
+
+    // ---- theme -----------------------------------------------------------------------
+
+    pub fn refresh_theme(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let dark = resolve_dark(&self.settings.appearance.theme, window);
+        if dark != self.palette.dark {
+            self.palette = Palette::for_mode(dark);
+            theme::apply(&self.palette, Some(window), cx);
+        }
+    }
+
+    // ---- session ---------------------------------------------------------------------
+
+    fn restore_session(&mut self) {
+        #[derive(serde::Deserialize)]
+        struct Saved {
+            queue: Vec<state::queue::QueueEntry>,
+            index: isize,
+            position: f64,
+        }
+        if let Some(saved) = self.db.session_get::<Saved>("player") {
+            if saved.index >= 0 && (saved.index as usize) < saved.queue.len() {
+                self.player.queue = saved.queue;
+                self.player.index = saved.index;
+                self.player.position_sec = saved.position;
+                if let Some(e) = self.player.current() {
+                    self.player.now_playing = Some(state::NowPlaying::from_track(&e.track));
+                }
+                self.player.status = state::PlayerStatus::Paused;
+            }
+        }
+    }
+
+    pub fn save_session(&self) {
+        let _ = self.db.session_put(
+            "player",
+            &serde_json::json!({ "queue": self.player.queue, "index": self.player.index, "position": self.snapshot.position_sec.max(self.player.position_sec) }),
+        );
+    }
+}
+
+pub fn resolve_dark(pref: &ThemePreference, window: &Window) -> bool {
+    match pref {
+        ThemePreference::Dark => true,
+        ThemePreference::Light => false,
+        ThemePreference::System => matches!(window.appearance(), WindowAppearance::Dark | WindowAppearance::VibrantDark),
+    }
+}
+
+impl Focusable for Sonora {
+    fn focus_handle(&self, _: &App) -> FocusHandle {
+        self.focus.clone()
+    }
+}
+
+pub fn settings_sections() -> [SettingsSection; 12] {
+    SettingsSection::ALL
+}

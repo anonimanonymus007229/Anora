@@ -1,0 +1,987 @@
+//! Accounts (YouTube Music, Spotify, Last.fm, ListenBrainz), modules, the
+//! local library scan and downloads.
+
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::Duration;
+
+use anyhow::{Context as _, Result, anyhow};
+use gpui_kit::*;
+
+use model::Track;
+use providers::modules::{Module, ModuleEntry};
+use providers::youtube::Credentials;
+use state::ui::Route;
+use storage::{Database, LocalTrack, Secrets};
+
+use crate::app::{Sonora, DownloadState, Page};
+
+const KEY_GOOGLE_CLIENT: &str = "google.client";
+const KEY_SPOTIFY_CLIENT: &str = "spotify.client";
+const KEY_LASTFM_SESSION: &str = "lastfm.session";
+const KEY_LISTENBRAINZ: &str = "listenbrainz.token";
+
+pub fn google_client() -> Option<auth::google::ClientConfig> {
+    if let Some(v) = Secrets.get_json::<serde_json::Value>(KEY_GOOGLE_CLIENT) {
+        if let (Some(id), Some(secret)) = (v["id"].as_str(), v["secret"].as_str()) {
+            return Some(auth::google::ClientConfig { client_id: id.into(), client_secret: secret.into() });
+        }
+    }
+    auth::google::ClientConfig::from_env()
+}
+
+pub fn spotify_client() -> Option<String> {
+    Secrets.get(KEY_SPOTIFY_CLIENT).or_else(auth::spotify::client_id_from_env)
+}
+
+const KEY_LASTFM_API: &str = "lastfm.api";
+pub const KEY_SPICY_LYRICS: &str = "spicy_lyrics.key";
+
+/// Last.fm's API key and secret: the build's (from its environment), or the
+/// user's own (free at last.fm/api/account/create), kept in the keychain.
+/// The session key belongs to the user.
+pub fn lastfm_client() -> Option<providers::scrobble::LastFm> {
+    let built = std::env::var("SONORA_LASTFM_API_KEY")
+        .ok()
+        .or(option_env!("SONORA_LASTFM_API_KEY").map(String::from))
+        .zip(std::env::var("SONORA_LASTFM_SECRET").ok().or(option_env!("SONORA_LASTFM_SECRET").map(String::from)));
+    let own = || {
+        let v = Secrets.get_json::<serde_json::Value>(KEY_LASTFM_API)?;
+        Some((v["key"].as_str()?.to_string(), v["secret"].as_str()?.to_string()))
+    };
+    let (api_key, secret) = built.or_else(own)?;
+    let session_key = Secrets.get_json::<serde_json::Value>(KEY_LASTFM_SESSION).and_then(|v| v["key"].as_str().map(String::from));
+    Some(providers::scrobble::LastFm { api_key, secret, session_key })
+}
+
+/// Retries scrobbles that failed earlier (offline, service down).
+pub fn flush_outbox(db: &Database, service: &str, send: impl Fn(&providers::scrobble::Scrobble) -> Result<()>) {
+    for p in db.pending_scrobbles(service).unwrap_or_default() {
+        let s = providers::scrobble::Scrobble { artist: p.artist, title: p.title, album: p.album, duration_sec: p.duration_sec, started_at: p.started_at };
+        match send(&s) {
+            Ok(()) => {
+                let _ = db.scrobble_done(p.id);
+            }
+            Err(_) => {
+                let _ = db.scrobble_failed(p.id);
+                break;
+            }
+        }
+    }
+}
+
+impl Sonora {
+    /// Signs requests in with whatever the keychain holds, at start and after a sign-in.
+    pub fn connect_accounts(&mut self, cx: &mut Context<Self>) {
+        let yt = self.yt.clone();
+        // Several of these can be in flight (start-up, then the extension's
+        // hand-offs); only the newest may set the account.
+        self.accounts.generation += 1;
+        let generation = self.accounts.generation;
+        self.bg(
+            cx,
+            move || -> Result<Option<providers::youtube::Account>> {
+                let creds = match auth::google::session() {
+                    auth::google::Session::Guest => None,
+                    auth::google::Session::Cookies { cookie, auth_user } => Some(Credentials::Cookies { cookie, auth_user, page_id: None }),
+                    auth::google::Session::OAuth(_) => {
+                        let config = google_client().ok_or_else(|| anyhow!("The Google client ID is missing"))?;
+                        auth::google::access_token(&config)?.map(Credentials::Bearer)
+                    }
+                };
+                let signed_in = creds.is_some();
+                yt.set_credentials(creds);
+                if signed_in { yt.account().map(Some) } else { Ok(None) }
+            },
+            move |this, res, cx| {
+                if generation != this.accounts.generation {
+                    return;
+                }
+                match res {
+                    Ok(account) => {
+                        let changed = this.accounts.youtube != account;
+                        this.accounts.youtube = account;
+                        if changed {
+                            this.pages.clear();
+                            this.ensure_page(cx);
+                        }
+                    }
+                    Err(e) if this.accounts.retries < 3 => {
+                        // Usually a dropped request: try again shortly before saying anything.
+                        this.accounts.retries += 1;
+                        log::warn!("YouTube Music account check failed (try {}): {e:#}", this.accounts.retries);
+                        cx.spawn(async move |this, cx| {
+                            cx.background_executor().timer(Duration::from_secs(4)).await;
+                            let _ = this.update(cx, |this, cx| this.connect_accounts(cx));
+                        })
+                        .detach();
+                        return;
+                    }
+                    Err(e) => this.toast_error(format!("YouTube Music sign-in: {e:#}")),
+                }
+                this.accounts.retries = 0;
+            },
+        );
+        self.accounts.lastfm_user = Secrets.get_json::<serde_json::Value>(KEY_LASTFM_SESSION).and_then(|v| v["name"].as_str().map(String::from));
+        if let Some(token) = Secrets.get(KEY_LISTENBRAINZ) {
+            self.bg(cx, move || providers::scrobble::ListenBrainz::new(token).validate(), |this, res, _| {
+                this.accounts.listenbrainz_user = res.ok();
+            });
+        }
+        if auth::spotify::any_signed_in() {
+            let client = spotify_client();
+            self.bg(
+                cx,
+                move || -> Result<String> { Ok(spotify_library(client.as_deref())?.profile()?.name) },
+                |this, res, _| match res {
+                    Ok(name) => this.accounts.spotify_name = Some(name),
+                    Err(e) => {
+                        log::warn!("Spotify profile: {e:#}");
+                        // Signed in, but the profile wouldn't load: still show the account as connected.
+                        this.accounts.spotify_name = Some("Spotify".into());
+                    }
+                },
+            );
+        } else {
+            self.accounts.spotify_name = None;
+        }
+        if std::mem::replace(&mut self.accounts.refresh_loop, true) {
+            return;
+        }
+        // OAuth access tokens last an hour: refresh them in the background.
+        // (A browser session's cookies are never refreshed here: see
+        // `auth::google`. The kept copy works with the browser closed.)
+        cx.spawn(async move |this, cx| {
+            let mut tick: u32 = 0;
+            loop {
+                let wait = if tick == 0 { 15 } else { 20 * 60 };
+                cx.background_executor().timer(Duration::from_secs(wait)).await;
+                tick += 1;
+                let Ok(()) = this.update(cx, |this, cx| this.keep_sessions_fresh(tick, cx)) else { break };
+            }
+        })
+        .detach();
+    }
+
+    fn keep_sessions_fresh(&mut self, tick: u32, cx: &mut Context<Self>) {
+        let yt = self.yt.clone();
+        match auth::google::session() {
+            auth::google::Session::OAuth(_) if tick % 2 == 0 => self.bg(
+                cx,
+                move || {
+                    if let Some(config) = google_client() {
+                        if let Ok(Some(token)) = auth::google::access_token(&config) {
+                            yt.set_credentials(Some(Credentials::Bearer(token)));
+                        }
+                    }
+                },
+                |_, _, _| {},
+            ),
+            _ => {}
+        }
+    }
+
+    // ---- Browser extension ---------------------------------------------------------------
+
+    /// Starts the extension bridge, once. A busy port (another Sonora open) only disables it.
+    pub fn start_bridge(&mut self) {
+        match auth::bridge::Bridge::start() {
+            Ok(b) => self.bridge = Some(b),
+            Err(e) => {
+                log::warn!("extension bridge: {e:#}");
+                self.bridge_error = Some(format!("{e:#}"));
+            }
+        }
+    }
+
+    pub fn begin_pairing(&mut self, cx: &mut Context<Self>) {
+        if let Some(b) = &self.bridge {
+            b.begin_pairing();
+        }
+        cx.notify();
+    }
+
+    pub fn cancel_pairing(&mut self, cx: &mut Context<Self>) {
+        if let Some(b) = &self.bridge {
+            b.cancel_pairing();
+        }
+        cx.notify();
+    }
+
+    /// Allows the extension that asked to pair (it collects its key on its next look).
+    pub fn allow_pairing(&mut self, cx: &mut Context<Self>) {
+        if let Some(b) = &self.bridge {
+            match b.allow_request() {
+                Ok(()) => self.toast("Allowed: the extension finishes pairing in a moment"),
+                Err(e) => self.toast_error(format!("{e:#}")),
+            }
+        }
+        cx.notify();
+    }
+
+    pub fn refuse_pairing(&mut self, cx: &mut Context<Self>) {
+        if let Some(b) = &self.bridge {
+            b.refuse_request();
+        }
+        cx.notify();
+    }
+
+    pub fn copy_pairing_code(&mut self, code: String, cx: &mut Context<Self>) {
+        cx.write_to_clipboard(ClipboardItem::new_string(code));
+        self.toast("Pairing code copied");
+        cx.notify();
+    }
+
+    pub fn unpair_extension(&mut self, cx: &mut Context<Self>) {
+        auth::bridge::unpair();
+        cx.notify();
+    }
+
+    /// Follows the browser's YouTube / Spotify session again after an in-app sign-out.
+    pub fn use_browser_session(&mut self, spotify: bool, cx: &mut Context<Self>) {
+        let res = if spotify { auth::spotify_web::accept() } else { auth::google::accept_browser() };
+        match res {
+            Ok(true) => self.connect_accounts(cx),
+            Ok(false) => self.toast("Waiting for your browser: click Sync Now in the Sonora extension"),
+            Err(e) => self.toast_error(format!("{e:#}")),
+        }
+        cx.notify();
+    }
+
+    /// Called from the ticker: acts on what the extension handed over.
+    pub fn poll_bridge(&mut self, cx: &mut Context<Self>) {
+        let mut events = Vec::new();
+        if let Some(b) = &self.bridge {
+            while let Some(e) = b.try_recv() {
+                events.push(e);
+            }
+        }
+        if events.is_empty() {
+            return;
+        }
+        let mut reconnect = false;
+        for e in events {
+            match e {
+                auth::bridge::Event::Paired => self.toast("Browser extension paired"),
+                auth::bridge::Event::PairRequested(browser) => {
+                    self.dialog = Some(crate::views::dialogs::DialogRequest::PairExtension(browser));
+                }
+                auth::bridge::Event::YouTubeSignedIn => {
+                    self.toast("Signed in to YouTube Music from your browser");
+                    reconnect = true;
+                }
+                auth::bridge::Event::YouTubeSignedOut => {
+                    self.toast("Your browser signed out of YouTube; Sonora did too");
+                    reconnect = true;
+                }
+                auth::bridge::Event::SpotifySignedIn => {
+                    self.toast("Signed in to Spotify from your browser");
+                    self.pages.retain(|k, _| !k.starts_with("Spotify"));
+                    reconnect = true;
+                }
+                auth::bridge::Event::SpotifySignedOut => {
+                    self.pages.retain(|k, _| !k.starts_with("Spotify"));
+                    reconnect = true;
+                }
+                auth::bridge::Event::Problem(msg) => self.toast_error(msg),
+            }
+        }
+        if reconnect {
+            self.connect_accounts(cx);
+        }
+        cx.notify();
+    }
+
+    // ---- YouTube Music ---------------------------------------------------------------
+
+    pub fn save_google_client(&mut self, cx: &mut Context<Self>) {
+        let id = self.field_value("google_client_id", cx);
+        let secret = self.field_value("google_client_secret", cx);
+        if id.is_empty() || secret.is_empty() {
+            self.toast_error("Enter both the client ID and the client secret");
+            return;
+        }
+        match Secrets.set_json(KEY_GOOGLE_CLIENT, &serde_json::json!({ "id": id, "secret": secret })) {
+            Ok(()) => self.toast("Saved to the system keychain"),
+            Err(e) => self.toast_error(format!("Couldn't save: {e:#}")),
+        }
+        cx.notify();
+    }
+
+    /// Google's device flow: shows a code, opens google.com/device, waits for approval.
+    pub fn begin_google_sign_in(&mut self, cx: &mut Context<Self>) {
+        let Some(config) = google_client() else {
+            self.toast_error("Add a Google OAuth client ID and secret first (Settings › Account)");
+            return;
+        };
+        let cancel = Arc::new(AtomicBool::new(false));
+        self.accounts.google_cancel = Some(cancel.clone());
+        let c2 = config.clone();
+        self.bg(cx, move || auth::google::begin(&c2), move |this, res, cx| match res {
+            Ok(code) => {
+                let _ = open_url(&code.verification_url);
+                this.accounts.google_code = Some(code.clone());
+                this.bg(
+                    cx,
+                    move || auth::google::poll(&config, &code, || cancel.load(Ordering::Relaxed)),
+                    |this, res, cx| {
+                        this.accounts.google_code = None;
+                        match res {
+                            Ok(_) => {
+                                this.toast("Signed in to YouTube Music");
+                                this.connect_accounts(cx);
+                            }
+                            Err(e) if e.to_string() == "cancelled" => {}
+                            Err(e) => this.toast_error(format!("{e:#}")),
+                        }
+                    },
+                );
+            }
+            Err(e) => this.toast_error(format!("{e:#}")),
+        });
+    }
+
+    pub fn cancel_google_sign_in(&mut self, cx: &mut Context<Self>) {
+        if let Some(c) = self.accounts.google_cancel.take() {
+            c.store(true, Ordering::Relaxed);
+        }
+        self.accounts.google_code = None;
+        cx.notify();
+    }
+
+    pub fn use_cookie_session(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let cookie = self.field_value("cookie", cx);
+        match auth::google::use_cookies(&cookie, 0) {
+            Ok(()) => {
+                self.clear_field("cookie", window, cx);
+                self.connect_accounts(cx);
+                self.toast("Using your browser session");
+            }
+            Err(e) => self.toast_error(format!("{e:#}")),
+        }
+    }
+
+    pub fn sign_out_youtube(&mut self, cx: &mut Context<Self>) {
+        // With the extension paired, signing out also stops following the browser.
+        if auth::bridge::paired() {
+            auth::google::decline_browser();
+        } else {
+            auth::google::sign_out();
+        }
+        self.yt.set_credentials(None);
+        self.accounts.youtube = None;
+        self.pages.clear();
+        self.ensure_page(cx);
+        cx.notify();
+    }
+
+    // ---- Spotify ---------------------------------------------------------------------
+
+    pub fn save_spotify_client(&mut self, cx: &mut Context<Self>) {
+        let id = self.field_value("spotify_client", cx);
+        if id.is_empty() {
+            return;
+        }
+        match Secrets.set(KEY_SPOTIFY_CLIENT, &id) {
+            Ok(()) => self.toast("Saved to the system keychain"),
+            Err(e) => self.toast_error(format!("{e:#}")),
+        }
+    }
+
+    pub fn sign_in_spotify(&mut self, cx: &mut Context<Self>) {
+        let Some(client) = spotify_client() else {
+            self.toast_error("Add your Spotify app's client ID first (Settings › Account)");
+            return;
+        };
+        self.accounts.spotify_busy = true;
+        self.bg(
+            cx,
+            move || -> Result<String> {
+                let tokens = auth::spotify::sign_in(&client, auth::spotify::DEFAULT_PORT)?;
+                Ok(providers::spotify::Spotify::new(tokens.access_token).profile()?.name)
+            },
+            |this, res, cx| {
+                this.accounts.spotify_busy = false;
+                match res {
+                    Ok(name) => {
+                        this.accounts.spotify_name = Some(name);
+                        this.pages.retain(|k, _| !k.starts_with("Spotify"));
+                        this.ensure_page(cx);
+                    }
+                    Err(e) => this.toast_error(format!("Spotify: {e:#}")),
+                }
+            },
+        );
+        cx.notify();
+    }
+
+    pub fn sign_out_spotify(&mut self, cx: &mut Context<Self>) {
+        auth::spotify::sign_out();
+        if auth::bridge::paired() {
+            auth::spotify_web::decline();
+        }
+        self.accounts.spotify_name = None;
+        self.pages.retain(|k, _| !k.starts_with("Spotify"));
+        cx.notify();
+    }
+
+    pub fn load_spotify_home(&mut self, cx: &mut Context<Self>) {
+        let key = crate::app::page_key(&Route::Spotify, &self.scope);
+        let client = spotify_client();
+        self.bg(
+            cx,
+            move || -> Result<Page> {
+                Ok(Page::SpotifyHome(spotify_library(client.as_deref())?.playlists()?))
+            },
+            move |this, res, _| {
+                this.pages.insert(key, res.unwrap_or_else(|e| Page::Failed(format!("{e:#}"))));
+            },
+        );
+    }
+
+    /// Loads a Spotify playlist, then finds each song on YouTube Music in turn.
+    pub fn load_spotify_playlist(&mut self, id: String, cx: &mut Context<Self>) {
+        let key = crate::app::page_key(&Route::SpotifyPlaylist { id: id.clone() }, &self.scope);
+        let client = spotify_client();
+        let yt = self.yt.clone();
+        cx.spawn(async move |this, cx| {
+            let loaded = cx
+                .background_executor()
+                .spawn(async move {
+                    spotify_library(client.as_deref())?.playlist(&id)
+                })
+                .await;
+            let (playlist, tracks) = match loaded {
+                Ok(v) => v,
+                Err(e) => {
+                    let _ = this.update(cx, |this, cx| {
+                        this.pages.insert(key.clone(), Page::Failed(format!("{e:#}")));
+                        cx.notify();
+                    });
+                    return;
+                }
+            };
+            let pending: Vec<Track> = tracks.iter().map(|t| t.as_pending_track()).collect();
+            let _ = this.update(cx, |this, cx| {
+                this.pages.insert(key.clone(), Page::SpotifyPlaylist { playlist, tracks: pending, matching: true });
+                cx.notify();
+            });
+            for (i, st) in tracks.into_iter().enumerate() {
+                let yt = yt.clone();
+                let found = cx.background_executor().spawn(async move { providers::spotify::match_on_youtube(&yt, &st) }).await;
+                let alive = this.update(cx, |this, cx| {
+                    if let Some(Page::SpotifyPlaylist { tracks, .. }) = this.pages.get_mut(&key) {
+                        if let Some(row) = tracks.get_mut(i) {
+                            match found {
+                                Ok(Some(mut t)) => {
+                                    t.thumbnail = t.thumbnail.or(row.thumbnail.clone());
+                                    *row = t;
+                                }
+                                _ => row.unavailable = Some(model::Unavailable::Missing),
+                            }
+                        }
+                        cx.notify();
+                        true
+                    } else {
+                        false
+                    }
+                });
+                if !matches!(alive, Ok(true)) {
+                    return;
+                }
+            }
+            let _ = this.update(cx, |this, cx| {
+                if let Some(Page::SpotifyPlaylist { matching, .. }) = this.pages.get_mut(&key) {
+                    *matching = false;
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    // ---- scrobbling services ---------------------------------------------------------
+
+    /// Keeps the user's own Last.fm API key and secret, then connects.
+    pub fn save_lastfm_api(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let key = self.field_value("lastfm_key", cx).trim().to_string();
+        let secret = self.field_value("lastfm_secret", cx).trim().to_string();
+        let hex32 = |v: &str| v.len() == 32 && v.chars().all(|c| c.is_ascii_hexdigit());
+        if !hex32(&key) || !hex32(&secret) {
+            self.toast_error("A Last.fm API key and shared secret are each 32 letters and digits");
+            return;
+        }
+        if let Err(e) = Secrets.set_json(KEY_LASTFM_API, &serde_json::json!({ "key": key, "secret": secret })) {
+            self.toast_error(format!("{e:#}"));
+            return;
+        }
+        self.clear_field("lastfm_key", window, cx);
+        self.clear_field("lastfm_secret", window, cx);
+        self.connect_lastfm(cx);
+    }
+
+    /// The Spicy Lyrics developer key (invite-only, from developers.spicylyrics.org).
+    pub fn save_spicy_key(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let key = self.field_value("spicy_key", cx).trim().to_string();
+        if key.len() < 8 || key.chars().any(char::is_whitespace) {
+            self.toast_error("That doesn't look like a Spicy Lyrics key");
+            return;
+        }
+        if let Err(e) = Secrets.set(KEY_SPICY_LYRICS, &key) {
+            self.toast_error(format!("{e:#}"));
+            return;
+        }
+        providers::lyrics::providers::set_spicy_lyrics_key(Some(key));
+        providers::lyrics::forget();
+        self.lyrics.clear();
+        self.clear_field("spicy_key", window, cx);
+        self.toast("Spicy Lyrics key saved");
+        cx.notify();
+    }
+
+    pub fn forget_spicy_key(&mut self, cx: &mut Context<Self>) {
+        Secrets.delete(KEY_SPICY_LYRICS);
+        providers::lyrics::providers::set_spicy_lyrics_key(None);
+        providers::lyrics::forget();
+        cx.notify();
+    }
+
+    pub fn forget_lastfm_api(&mut self, cx: &mut Context<Self>) {
+        Secrets.delete(KEY_LASTFM_API);
+        self.disconnect_lastfm(cx);
+    }
+
+    pub fn lastfm_api_is_own(&self) -> bool {
+        Secrets.get(KEY_LASTFM_API).is_some()
+    }
+
+    pub fn connect_lastfm(&mut self, cx: &mut Context<Self>) {
+        let Some(fm) = lastfm_client() else {
+            self.toast_error("Add a Last.fm API key first");
+            return;
+        };
+        self.toast("Approve Sonora on last.fm in your browser");
+        self.bg(
+            cx,
+            move || -> Result<(String, String)> {
+                let token = fm.get_token()?;
+                open_url(&fm.auth_url(&token))?;
+                // Poll until the user approves in the browser (up to 3 minutes).
+                for _ in 0..60 {
+                    std::thread::sleep(Duration::from_secs(3));
+                    if let Ok(s) = fm.get_session(&token) {
+                        return Ok(s);
+                    }
+                }
+                Err(anyhow!("Last.fm approval timed out"))
+            },
+            |this, res, cx| match res {
+                Ok((key, name)) => {
+                    let _ = Secrets.set_json(KEY_LASTFM_SESSION, &serde_json::json!({ "key": key, "name": name }));
+                    this.toast(format!("Scrobbling to Last.fm as {name}"));
+                    this.accounts.lastfm_user = Some(name);
+                    this.update_settings(cx, |s| s.scrobble.lastfm_enabled = true);
+                }
+                Err(e) => this.toast_error(format!("{e:#}")),
+            },
+        );
+    }
+
+    pub fn disconnect_lastfm(&mut self, cx: &mut Context<Self>) {
+        Secrets.delete(KEY_LASTFM_SESSION);
+        self.accounts.lastfm_user = None;
+        self.update_settings(cx, |s| s.scrobble.lastfm_enabled = false);
+    }
+
+    pub fn connect_listenbrainz(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let token = self.field_value("listenbrainz", cx);
+        if token.is_empty() {
+            return;
+        }
+        self.clear_field("listenbrainz", window, cx);
+        self.bg(cx, {
+            let token = token.clone();
+            move || providers::scrobble::ListenBrainz::new(token).validate()
+        }, move |this, res, cx| match res {
+            Ok(user) => {
+                let _ = Secrets.set(KEY_LISTENBRAINZ, &token);
+                this.accounts.listenbrainz_user = Some(user);
+                this.update_settings(cx, |s| s.scrobble.listenbrainz_enabled = true);
+            }
+            Err(e) => this.toast_error(format!("ListenBrainz: {e:#}")),
+        });
+    }
+
+    pub fn disconnect_listenbrainz(&mut self, cx: &mut Context<Self>) {
+        Secrets.delete(KEY_LISTENBRAINZ);
+        self.accounts.listenbrainz_user = None;
+        self.update_settings(cx, |s| s.scrobble.listenbrainz_enabled = false);
+    }
+
+    // ---- modules ---------------------------------------------------------------------
+
+    pub fn connect_modules(&mut self, cx: &mut Context<Self>) {
+        for entry in self.modules.clone() {
+            self.fetch_manifest(entry, cx);
+        }
+    }
+
+    fn fetch_manifest(&mut self, entry: ModuleEntry, cx: &mut Context<Self>) {
+        let url = entry.url.clone();
+        self.bg(cx, move || Module::connect(entry).map(|m| m.manifest), move |this, res, _| match res {
+            Ok(m) => {
+                this.manifests.insert(url, m);
+            }
+            Err(e) => this.toast_error(format!("Module {}: {e:#}", providers::http::redact(&url))),
+        });
+    }
+
+    pub fn add_module(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let url = self.field_value("module_url", cx);
+        if url.is_empty() {
+            return;
+        }
+        if let Err(e) = providers::modules::base_url(&url) {
+            self.toast_error(format!("That isn't a module URL: {e:#}"));
+            return;
+        }
+        if self.modules.iter().any(|m| m.url == url) {
+            return;
+        }
+        self.clear_field("module_url", window, cx);
+        let entry = ModuleEntry { url, enabled: true, quality: None };
+        self.modules.push(entry.clone());
+        self.save_modules();
+        self.fetch_manifest(entry, cx);
+        cx.notify();
+    }
+
+    pub fn remove_module(&mut self, url: &str, cx: &mut Context<Self>) {
+        self.modules.retain(|m| m.url != url);
+        self.manifests.remove(url);
+        self.save_modules();
+        if self.scope == crate::app::Scope::Module(url.to_string()) {
+            self.scope = crate::app::Scope::All;
+        }
+        cx.notify();
+    }
+
+    pub fn set_module(&mut self, url: &str, cx: &mut Context<Self>, edit: impl FnOnce(&mut ModuleEntry)) {
+        if let Some(m) = self.modules.iter_mut().find(|m| m.url == url) {
+            edit(m);
+        }
+        self.save_modules();
+        self.pages.retain(|k, _| !k.contains("Module("));
+        cx.notify();
+    }
+
+    /// Module URLs can carry private tokens, so they live in the keychain.
+    fn save_modules(&mut self) {
+        if let Err(e) = Secrets.set_json("modules", &self.modules) {
+            self.toast_error(format!("Couldn't save modules: {e:#}"));
+        }
+    }
+
+    /// Wraps a module search hit as a queue track.
+    pub fn module_track(&mut self, entry_url: &str, t: &providers::modules::ModuleTrack) -> Option<Track> {
+        let entry = self.modules.iter().find(|m| m.url == entry_url)?.clone();
+        let id = format!("module:{}:{}", self.modules.iter().position(|m| m.url == entry_url).unwrap_or(0), t.id);
+        self.module_tracks.insert(id.clone(), (entry, t.clone()));
+        Some(Track {
+            video_id: id,
+            title: t.title.clone(),
+            artists: vec![model::ArtistRef { name: t.artist.clone(), id: None }],
+            album: (!t.album.is_empty()).then(|| model::AlbumRef { name: t.album.clone(), id: None }),
+            duration_sec: t.duration_sec,
+            explicit: false,
+            thumbnail: t.artwork.clone(),
+            index: None,
+            plays: None,
+            unavailable: None,
+            local_path: None,
+        })
+    }
+
+    // ---- local library ---------------------------------------------------------------
+
+    pub fn add_library_folder(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let path = self.field_value("library_folder", cx);
+        if path.is_empty() {
+            return;
+        }
+        if !std::path::Path::new(&path).is_dir() {
+            self.toast_error("That folder doesn't exist");
+            return;
+        }
+        self.clear_field("library_folder", window, cx);
+        self.add_library_folders(vec![path], cx);
+    }
+
+    fn add_library_folders(&mut self, paths: Vec<String>, cx: &mut Context<Self>) {
+        let added = paths.iter().filter(|p| !self.settings.library.folders.contains(p)).count();
+        self.update_settings(cx, |s| {
+            for path in paths {
+                if !s.library.folders.contains(&path) {
+                    s.library.folders.push(path);
+                }
+            }
+        });
+        if added > 0 {
+            self.scan_library(cx);
+        }
+    }
+
+    /// The system folder picker; the folders chosen join the library.
+    pub fn choose_library_folder(&mut self, cx: &mut Context<Self>) {
+        let picked = cx.prompt_for_paths(PathPromptOptions { files: false, directories: true, multiple: true, prompt: Some("Add to Library".into()) });
+        cx.spawn(async move |this, cx| {
+            let Ok(Ok(Some(paths))) = picked.await else { return };
+            let paths: Vec<String> = paths.into_iter().filter(|p| p.is_dir()).map(|p| p.to_string_lossy().into_owned()).collect();
+            if paths.is_empty() {
+                return;
+            }
+            let _ = this.update(cx, |this, cx| this.add_library_folders(paths, cx));
+        })
+        .detach();
+    }
+
+    pub fn scan_library(&mut self, cx: &mut Context<Self>) {
+        if self.scan_status.as_deref() == Some("Scanning…") {
+            return;
+        }
+        self.scan_status = Some("Scanning…".into());
+        let folders: Vec<std::path::PathBuf> = self.settings.library.folders.iter().map(Into::into).collect();
+        let db = self.db.clone();
+        self.bg(
+            cx,
+            move || -> Result<providers::local::ScanReport> {
+                let art = storage::cache_dir().join("artwork");
+                let (report, seen) = providers::local::scan(
+                    &folders,
+                    &art,
+                    |p| db.local_modified(p),
+                    |f| {
+                        let _ = db.upsert_local(&LocalTrack {
+                            path: f.path,
+                            title: f.title,
+                            artist: f.artist,
+                            album: f.album,
+                            album_artist: f.album_artist,
+                            track_no: f.track_no,
+                            disc_no: f.disc_no,
+                            year: f.year,
+                            genre: f.genre,
+                            duration_sec: f.duration_sec,
+                            codec: f.codec,
+                            sample_rate_hz: f.sample_rate_hz,
+                            bit_depth: f.bit_depth,
+                            bitrate_kbps: f.bitrate_kbps,
+                            channels: f.channels,
+                            artwork: f.artwork,
+                            modified: f.modified,
+                            source_id: f.source_id,
+                        });
+                    },
+                    || false,
+                )?;
+                let seen: std::collections::HashSet<String> = seen.into_iter().collect();
+                let download_dir = storage::default_download_dir();
+                db.prune_local(|p| seen.contains(p) || std::path::Path::new(p).starts_with(&download_dir))?;
+                Ok(report)
+            },
+            |this, res, _| {
+                this.scan_status = Some(match res {
+                    Ok(r) => format!("{} files, {} updated", r.seen, r.updated),
+                    Err(e) => format!("Scan failed: {e:#}"),
+                });
+                this.pages.retain(|k, _| !k.contains("Local"));
+            },
+        );
+        cx.notify();
+    }
+
+    // ---- downloads -------------------------------------------------------------------
+
+    pub fn download(&mut self, track: Track, cx: &mut Context<Self>) {
+        if track.local_path.is_some() || track.video_id.contains(':') {
+            self.toast("That song is already on this computer");
+            return;
+        }
+        if self.db.downloaded_path(&track.video_id).is_some() {
+            self.toast("Already downloaded");
+            return;
+        }
+        let id = track.video_id.clone();
+        self.downloads.insert(id.clone(), DownloadState::Running(0.0));
+        let yt = self.yt.clone();
+        let db = self.db.clone();
+        let folder = self.settings.downloads.folder.clone().map(std::path::PathBuf::from).unwrap_or_else(storage::default_download_dir);
+        let embed_art = self.settings.downloads.embed_artwork;
+        let embed_lyrics = self.settings.downloads.embed_lyrics;
+        let lyric_sources = self.settings.lyrics.enabled_sources();
+        let prefer_syllables = self.settings.lyrics.prefer_syllables;
+        let progress = Arc::new(parking_lot::Mutex::new(0.0f32));
+        let p2 = progress.clone();
+        let id2 = id.clone();
+        // Progress mirror, so the row's ring moves while the file downloads.
+        cx.spawn(async move |this, cx| {
+            loop {
+                cx.background_executor().timer(Duration::from_millis(250)).await;
+                let v = *p2.lock();
+                let keep = this
+                    .update(cx, |this, cx| match this.downloads.get_mut(&id2) {
+                        Some(DownloadState::Running(p)) => {
+                            *p = v;
+                            cx.notify();
+                            true
+                        }
+                        _ => false,
+                    })
+                    .unwrap_or(false);
+                if !keep {
+                    break;
+                }
+            }
+        })
+        .detach();
+        self.bg(
+            cx,
+            move || -> Result<()> {
+                let s = yt.resolve_stream(&track.video_id)?;
+                let lyrics = if embed_lyrics {
+                    let q = providers::lyrics::LyricsTrack {
+                        video_id: track.video_id.clone(),
+                        title: track.title.clone(),
+                        artist: track.artist_line(),
+                        duration_ms: track.duration_sec.unwrap_or(0) as u64 * 1000,
+                        album: track.album.as_ref().map(|a| a.name.clone()),
+                    };
+                    providers::lyrics::lookup(yt.clone(), &q, &lyric_sources, prefer_syllables, |_, _| {}).map(|r| r.to_lrc())
+                } else {
+                    None
+                };
+                let meta = providers::download::DownloadMeta {
+                    video_id: track.video_id.clone(),
+                    title: track.title.clone(),
+                    artist: track.artist_line(),
+                    album: track.album.as_ref().map(|a| a.name.clone()),
+                    track_no: track.index,
+                    year: None,
+                    artwork_url: if embed_art { track.thumbnail.as_deref().map(providers::youtube::artwork::highest) } else { None },
+                    lyrics,
+                };
+                let path = providers::download::target_path(&folder, &meta, "m4a");
+                let resp = providers::http::agent().get(&s.url).call().map_err(providers::http::describe)?;
+                let total = s.content_length.or_else(|| resp.header("Content-Length").and_then(|v| v.parse().ok()));
+                providers::download::save_stream(
+                    resp.into_reader(),
+                    total,
+                    &path,
+                    |got, total| {
+                        if let Some(t) = total.filter(|t| *t > 0) {
+                            *progress.lock() = got as f32 / t as f32;
+                        }
+                    },
+                    || false,
+                )?;
+                providers::download::tag_file(&path, &meta).context("tagging")?;
+                let path_s = path.to_string_lossy().to_string();
+                db.upsert_local(&LocalTrack {
+                    path: path_s,
+                    title: track.title.clone(),
+                    artist: track.artist_line(),
+                    album: track.album.as_ref().map(|a| a.name.clone()),
+                    album_artist: None,
+                    track_no: track.index,
+                    disc_no: None,
+                    year: None,
+                    genre: None,
+                    duration_sec: track.duration_sec.unwrap_or(0),
+                    codec: Some("aac".into()),
+                    sample_rate_hz: s.sample_rate_hz,
+                    bit_depth: None,
+                    bitrate_kbps: Some(s.bitrate_kbps),
+                    channels: s.channels,
+                    artwork: track.thumbnail.clone(),
+                    modified: storage::now_secs(),
+                    source_id: Some(track.video_id.clone()),
+                })?;
+                Ok(())
+            },
+            move |this, res, _| {
+                match res {
+                    Ok(()) => {
+                        this.downloads.insert(id, DownloadState::Done);
+                        this.pages.retain(|k, _| !k.contains("Downloads"));
+                    }
+                    Err(e) => {
+                        this.toast_error(format!("Download failed: {e:#}"));
+                        this.downloads.insert(id, DownloadState::Failed);
+                    }
+                }
+            },
+        );
+        cx.notify();
+    }
+
+    pub fn remove_download(&mut self, track: &Track, cx: &mut Context<Self>) {
+        let path = track.local_path.clone().or_else(|| self.db.downloaded_path(&track.video_id));
+        if let Some(p) = path {
+            let _ = std::fs::remove_file(&p);
+            let _ = self.db.remove_local(&p);
+            self.downloads.remove(&track.video_id);
+            self.pages.retain(|k, _| !k.contains("Downloads") && !k.contains("Local"));
+            self.ensure_page(cx);
+            cx.notify();
+        }
+    }
+}
+
+/// The browser extension's files, built into the app so it can always hand them out.
+const EXTENSION_FILES: &[(&str, &[u8])] = &[
+    ("manifest.json", include_bytes!("../../../extension/manifest.json")),
+    ("background.js", include_bytes!("../../../extension/background.js")),
+    ("popup.html", include_bytes!("../../../extension/popup.html")),
+    ("popup.css", include_bytes!("../../../extension/popup.css")),
+    ("popup.js", include_bytes!("../../../extension/popup.js")),
+    ("icon/16.png", include_bytes!("../../../extension/icon/16.png")),
+    ("icon/32.png", include_bytes!("../../../extension/icon/32.png")),
+    ("icon/48.png", include_bytes!("../../../extension/icon/48.png")),
+    ("icon/128.png", include_bytes!("../../../extension/icon/128.png")),
+];
+
+/// Writes the extension to the data folder and opens it, for "Load unpacked".
+pub fn export_extension() -> Result<std::path::PathBuf> {
+    let dir = storage::data_dir().join("browser-extension");
+    for (name, bytes) in EXTENSION_FILES {
+        let path = dir.join(name);
+        if let Some(parent) = path.parent() {
+            std::fs::create_dir_all(parent)?;
+        }
+        std::fs::write(&path, bytes)?;
+    }
+    open::that_detached(&dir)?;
+    Ok(dir)
+}
+
+pub fn open_url(url: &str) -> Result<()> {
+    open::that_detached(url).with_context(|| format!("opening {url}"))
+}
+
+/// The Spotify library, read the way the account is signed in: a developer
+/// app's OAuth through the Web API, else the browser's session through the
+/// web player's own queries (the Web API rate-limits that token at once).
+pub fn spotify_library(client: Option<&str>) -> Result<Box<dyn providers::spotify::Library>> {
+    use providers::spotify::{Spotify, WebLibrary};
+    if auth::spotify::signed_in() {
+        if let Some(client) = client {
+            if let Some(token) = auth::spotify::access_token(client)? {
+                return Ok(Box::new(Spotify::new(token)));
+            }
+        }
+    }
+    if auth::spotify_web::signed_in() {
+        return Ok(Box::new(WebLibrary::new(Box::new(|op, vars| auth::spotify_web::gql(op, vars)))));
+    }
+    Err(anyhow!("Sign in to Spotify to import your playlists: pair the Sonora browser extension in Settings › Account, or sign in there with a client ID."))
+}

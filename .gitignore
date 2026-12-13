@@ -1,0 +1,5 @@
+/target/
+*.running.exe
+*.log
+.vscode/
+.idea/

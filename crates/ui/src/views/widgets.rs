@@ -1,0 +1,542 @@
+//! Pieces every page uses: artwork, icon buttons, track rows, shelves,
+//! lockup cards, the track context menu (web: `components/*`).
+
+use gpui_kit::component::button::{Button, ButtonVariants as _};
+use gpui_kit::component::menu::{ContextMenuExt as _, DropdownMenu as _, PopupMenu, PopupMenuItem};
+use gpui_kit::component::{Icon, Sizable as _};
+use gpui_kit::prelude::FluentBuilder as _;
+use gpui_kit::*;
+
+use model::{ItemKind, MusicItem, Shelf, ShelfLayout, Track, format_duration};
+use state::queue::{QueueSource, SourceType};
+use state::ui::Route;
+
+use crate::app::{Sonora, DownloadState};
+use crate::assets::icon;
+use crate::theme::{TypeExt as _, size, ty};
+
+pub fn svg_icon(name: &str, px_size: f32, color: Hsla) -> Svg {
+    svg().path(icon(name)).size(px(px_size)).flex_none().text_color(color)
+}
+
+/// Artwork at `size` px with the token radius; a placeholder until it loads.
+pub fn artwork(app: &mut Sonora, url: Option<&str>, size_px: f32, radius: f32, round: bool, cx: &mut Context<Sonora>) -> AnyElement {
+    let p = app.palette;
+    let sized = url.map(|u| {
+        if u.starts_with("http") { providers::youtube::artwork::at_pixels(u, (size_px * 2.0).max(120.0) as u32) } else { u.to_string() }
+    });
+    let decoded = sized.as_deref().and_then(|u| app.artwork(u, size_px, cx));
+    let r = if round { px(size_px / 2.0) } else { px(radius) };
+    let frame = div().size(px(size_px)).flex_none().rounded(r).overflow_hidden().bg(p.joe);
+    match decoded {
+        Some(d) => frame.child(img(d.image).size_full().rounded(r).object_fit(ObjectFit::Cover)).into_any_element(),
+        None => frame
+            .flex()
+            .items_center()
+            .justify_center()
+            .child(svg_icon(if round { "user" } else { "music" }, (size_px * 0.36).clamp(12.0, 64.0), p.tertiary))
+            .into_any_element(),
+    }
+}
+
+/// A borderless icon button with the web's hover tint.
+pub fn icon_button(
+    id: impl Into<ElementId>,
+    name: &str,
+    icon_px: f32,
+    color: Hsla,
+    app: &Sonora,
+    on_click: impl Fn(&mut Sonora, &mut Window, &mut Context<Sonora>) + 'static,
+    cx: &mut Context<Sonora>,
+) -> Stateful<Div> {
+    let hover = app.palette.hover;
+    div()
+        .id(id.into())
+        .flex()
+        .items_center()
+        .justify_center()
+        .size(px(icon_px + 14.0))
+        .rounded(px(size::R_NAV))
+        .cursor_pointer()
+        .hover(move |s| s.bg(hover))
+        .child(svg_icon(name, icon_px, color))
+        .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| on_click(this, window, cx)))
+}
+
+pub fn explicit_badge(app: &Sonora) -> Div {
+    div()
+        .flex_none()
+        .px(px(3.0))
+        .rounded(px(2.0))
+        .bg(app.palette.tertiary)
+        .text_color(app.palette.page_bg)
+        .text_size(px(9.0))
+        .line_height(px(12.0))
+        .font_weight(FontWeight::BOLD)
+        .child("E")
+}
+
+pub fn section_title(app: &Sonora, text: impl Into<SharedString>) -> Div {
+    div().ty(ty::TITLE_2_EMPHASIZED).text_color(app.palette.primary).child(text.into())
+}
+
+pub fn page_title(app: &Sonora, text: impl Into<SharedString>) -> Div {
+    // web PageHeader: pt-8, header-emphasized.
+    div().pt(px(32.0)).ty(ty::HEADER_EMPHASIZED).text_color(app.palette.primary).pb(px(14.0)).child(text.into())
+}
+
+/// The web's pill button (`--button-pill-*`), filled or tinted.
+pub fn pill_button(
+    id: impl Into<ElementId>,
+    icon_name: Option<&str>,
+    label: impl Into<SharedString>,
+    filled: bool,
+    app: &Sonora,
+    on_click: impl Fn(&mut Sonora, &mut Window, &mut Context<Sonora>) + 'static,
+    cx: &mut Context<Sonora>,
+) -> Stateful<Div> {
+    let p = app.palette;
+    let (bg, fg) = if filled { (p.key_bg, hsla(0.0, 0.0, 1.0, 1.0)) } else { (p.shelf_bg, p.key) };
+    div()
+        .id(id.into())
+        .flex()
+        .items_center()
+        .gap(px(6.0))
+        .h(px(28.0))
+        .px(px(14.0))
+        .rounded(px(1000.0))
+        .bg(bg)
+        .text_color(fg)
+        .ty(ty::BODY_EMPHASIZED)
+        .cursor_pointer()
+        .hover(|s| s.opacity(0.85))
+        .when_some(icon_name.map(String::from), move |d, n| d.child(svg_icon(&n, 13.0, fg)))
+        .child(label.into())
+        .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| on_click(this, window, cx)))
+}
+
+/// A switch styled like the web's toggles, using gpui-component's Switch.
+pub fn switch(id: impl Into<ElementId>, on: bool, app: &Sonora, set: impl Fn(&mut Sonora, bool, &mut Context<Sonora>) + 'static, cx: &mut Context<Sonora>) -> AnyElement {
+    gpui_kit::component::switch::Switch::new(id)
+        .checked(on)
+        .color(app.palette.green)
+        .on_click(cx.listener(move |this, checked: &bool, _, cx| set(this, *checked, cx)))
+        .into_any_element()
+}
+
+/// A segmented control (`--segmentedControl*`).
+pub fn segmented<T: Clone + PartialEq + 'static>(
+    id: &'static str,
+    options: Vec<(T, SharedString)>,
+    selected: &T,
+    app: &Sonora,
+    on_pick: impl Fn(&mut Sonora, T, &mut Context<Sonora>) + 'static,
+    cx: &mut Context<Sonora>,
+) -> Div {
+    let p = app.palette;
+    let on_pick = std::rc::Rc::new(on_pick);
+    div().flex().flex_wrap().gap(px(2.0)).p(px(2.0)).rounded(px(8.0)).bg(p.segmented_bg).children(options.into_iter().enumerate().map(|(i, (value, label))| {
+        let active = &value == selected;
+        let on_pick = on_pick.clone();
+        div()
+            .id((id, i))
+            .px(px(12.0))
+            .h(px(24.0))
+            .flex()
+            .items_center()
+            .rounded(px(6.0))
+            .ty(if active { ty::BODY_EMPHASIZED } else { ty::BODY })
+            .text_color(p.primary)
+            .when(active, |d| d.bg(p.segmented_selected).shadow_sm())
+            .cursor_pointer()
+            .child(label)
+            .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| on_pick(this, value.clone(), cx)))
+    }))
+}
+
+// ---- track menu ----------------------------------------------------------------------
+
+/// The track context menu (web `TrackMenu.tsx`): Play Next, Add to Queue,
+/// Start Station, Favourite, Add to Playlist, Download, Go to Album/Artist,
+/// Song Info, Copy Link.
+pub fn track_menu(menu: PopupMenu, track: &Track, app: WeakEntity<Sonora>, cx: &App) -> PopupMenu {
+    let Some(entity) = app.upgrade() else { return menu };
+    let a = entity.read(cx);
+    let liked = a.liked.contains(&track.video_id);
+    let downloaded = track.local_path.is_some() || a.db.downloaded_path(&track.video_id).is_some();
+    let is_yt = !track.video_id.contains(':');
+    let playlists: Vec<(String, String)> = Vec::new();
+    let _ = playlists;
+    let item = |label: &str, icon_name: &str, t: &Track, f: fn(&mut Sonora, Track, &mut Context<Sonora>)| {
+        let t = t.clone();
+        let e = app.clone();
+        PopupMenuItem::new(label.to_string()).icon(Icon::empty().path(icon(icon_name))).on_click(move |_, _, cx| {
+            let t = t.clone();
+            let _ = e.update(cx, |this, cx| f(this, t, cx));
+        })
+    };
+    let mut m = menu
+        .item(item("Play Next", "list-start", track, |a, t, cx| a.play_next(t, cx)))
+        .item(item("Add to Queue", "list-end", track, |a, t, cx| a.add_to_queue(t, cx)));
+    if is_yt {
+        m = m.item(item("Start Station", "radio", track, |a, t, cx| a.start_radio(t, cx))).separator().item(item(
+            if liked { "Undo Favourite" } else { "Favourite" },
+            if liked { "heart-off" } else { "heart" },
+            track,
+            |a, t, cx| a.toggle_like(t.video_id, cx),
+        ));
+        if a.yt.signed_in() {
+            m = m.item(item("Add to Playlist…", "list-plus", track, |a, t, cx| a.open_add_to_playlist(t, cx)));
+        }
+        m = m.item(if downloaded {
+            item("Remove Download", "trash", track, |a, t, cx| a.remove_download(&t, cx))
+        } else {
+            item("Download", "download", track, |a, t, cx| a.download(t, cx))
+        });
+    } else if track.local_path.is_some() && downloaded {
+        m = m.separator().item(item("Remove Download", "trash", track, |a, t, cx| a.remove_download(&t, cx)));
+    }
+    m = m.separator();
+    if let Some(album) = track.album.as_ref().and_then(|al| al.id.clone()) {
+        let e = app.clone();
+        m = m.item(PopupMenuItem::new("Go to Album").icon(Icon::empty().path(icon("disc-3"))).on_click(move |_, _, cx| {
+            let id = album.clone();
+            let _ = e.update(cx, |this, cx| this.navigate(Route::Album { id }, cx));
+        }));
+    }
+    if let Some(artist) = track.artists.iter().find_map(|ar| ar.id.clone()) {
+        let e = app.clone();
+        m = m.item(PopupMenuItem::new("Go to Artist").icon(Icon::empty().path(icon("user"))).on_click(move |_, _, cx| {
+            let id = artist.clone();
+            let _ = e.update(cx, |this, cx| this.navigate(Route::Artist { id }, cx));
+        }));
+    }
+    m = m.item(item("Song Info", "info", track, |a, t, cx| a.open_song_info(t, cx)));
+    if is_yt {
+        let url = format!("https://music.youtube.com/watch?v={}", track.video_id);
+        m = m.item(PopupMenuItem::new("Copy Link").icon(Icon::empty().path(icon("link"))).on_click(move |_, _, cx| {
+            cx.write_to_clipboard(ClipboardItem::new_string(url.clone()));
+        }));
+    }
+    m
+}
+
+// ---- track rows ----------------------------------------------------------------------
+
+#[derive(Clone)]
+pub struct RowContext {
+    pub id: &'static str,
+    pub tracks: std::rc::Rc<Vec<Track>>,
+    pub source: QueueSource,
+    pub show_art: bool,
+    pub show_album: bool,
+    pub numbered: bool,
+}
+
+/// One row of a track list (web `TrackRow`): number or artwork, title and
+/// artist, album, duration, a "…" menu, the playing indicator.
+pub fn track_row(app: &mut Sonora, ctx: &RowContext, i: usize, cx: &mut Context<Sonora>) -> AnyElement {
+    let p = app.palette;
+    let t = ctx.tracks[i].clone();
+    let playing_id = app.player.current().map(|e| e.track.video_id.clone());
+    let is_current = playing_id.as_deref() == Some(t.video_id.as_str());
+    let unavailable = t.unavailable.is_some() && t.local_path.is_none();
+    let weak = cx.weak_entity();
+    let menu_track = t.clone();
+    let art = if ctx.show_art { Some(artwork(app, t.thumbnail.as_deref(), 40.0, size::R_ART_SMALL, false, cx)) } else { None };
+    let download = app.downloads.get(&t.video_id).cloned();
+    let tracks = ctx.tracks.clone();
+    let source = ctx.source.clone();
+    let title_color = if is_current { p.key } else if unavailable { p.tertiary } else { p.primary };
+    let lead = if ctx.numbered {
+        div()
+            .w(px(28.0))
+            .flex_none()
+            .flex()
+            .justify_center()
+            .text_color(if is_current { p.key } else { p.secondary })
+            .ty(ty::BODY)
+            .child(if is_current {
+                svg_icon("audio-lines", 14.0, p.key).into_any_element()
+            } else {
+                t.index.map(|n| n.to_string()).unwrap_or_else(|| (i + 1).to_string()).into_any_element()
+            })
+            .into_any_element()
+    } else {
+        div().into_any_element()
+    };
+    let album_line = t.album.as_ref().map(|a| a.name.clone()).unwrap_or_default();
+    let w2 = weak.clone();
+    div()
+        .id((ctx.id, i))
+        .group("row")
+        .flex()
+        .items_center()
+        .gap(px(12.0))
+        .h(px(if ctx.show_art { 56.0 } else { 44.0 }))
+        .px(px(8.0))
+        .rounded(px(size::R_ROW))
+        .when(!unavailable, |d| d.hover(move |s| s.bg(p.hover)).cursor_pointer())
+        .when(unavailable, |d| d.opacity(0.6))
+        .child(lead)
+        .when_some(art, |d, a| d.child(a))
+        .child(
+            div()
+                .flex()
+                .flex_col()
+                .flex_1()
+                .min_w_0()
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap(px(6.0))
+                        .min_w_0()
+                        .child(div().truncate().ty(ty::BODY).text_color(title_color).child(t.title.clone()))
+                        .when(t.explicit, |d| d.child(explicit_badge(app))),
+                )
+                .child(div().truncate().ty(ty::BODY).text_color(p.secondary).child(match &t.unavailable {
+                    Some(model::Unavailable::Matching) if t.local_path.is_none() => "Finding on YouTube Music…".to_string(),
+                    Some(model::Unavailable::Missing) if t.local_path.is_none() => "Not on YouTube Music".to_string(),
+                    _ => t.artist_line(),
+                })),
+        )
+        .when(ctx.show_album, |d| d.child(div().w(relative(0.28)).flex_none().truncate().ty(ty::BODY).text_color(p.secondary).child(album_line)))
+        .when_some(download, |d, s| {
+            d.child(match s {
+                DownloadState::Running(f) => div().ty(ty::CALLOUT).text_color(p.secondary).child(format!("{:.0}%", f * 100.0)).into_any_element(),
+                DownloadState::Done => svg_icon("check", 12.0, p.secondary).into_any_element(),
+                DownloadState::Failed => svg_icon("circle-alert", 12.0, p.red).into_any_element(),
+            })
+        })
+        .child(
+            div()
+                .w(px(48.0))
+                .flex_none()
+                .flex()
+                .justify_end()
+                .ty(ty::BODY)
+                .text_color(p.secondary)
+                .child(t.duration_sec.map(format_duration).unwrap_or_default()),
+        )
+        .child(
+            Button::new((ctx.id, i + 100_000))
+                .ghost()
+                .xsmall()
+                .icon(Icon::empty().path(icon("ellipsis")))
+                .dropdown_menu(move |menu, _, cx| track_menu(menu, &menu_track, w2.clone(), cx)),
+        )
+        .on_click(cx.listener(move |this, ev: &ClickEvent, _, cx| {
+            if unavailable {
+                return;
+            }
+            let _ = ev;
+            this.play_list(&tracks, i, source.clone(), cx);
+        }))
+        .context_menu({
+            let t = t.clone();
+            move |menu, _, cx| track_menu(menu, &t, weak.clone(), cx)
+        })
+        .into_any_element()
+}
+
+pub fn track_list(app: &mut Sonora, ctx: &RowContext, cx: &mut Context<Sonora>) -> Div {
+    let n = ctx.tracks.len();
+    let rows: Vec<AnyElement> = (0..n).map(|i| track_row(app, ctx, i, cx)).collect();
+    div().flex().flex_col().children(rows)
+}
+
+// ---- lockups & shelves ---------------------------------------------------------------
+
+/// A square (or round, for artists) lockup: artwork, title, subtitle.
+pub fn card(app: &mut Sonora, item: &MusicItem, id: (&'static str, usize), width: f32, cx: &mut Context<Sonora>) -> AnyElement {
+    let p = app.palette;
+    let round = item.kind == ItemKind::Artist;
+    let wide = item.wide;
+    let art_w = width;
+    let art_h = if wide { width * 9.0 / 16.0 } else { width };
+    let sized = item.thumbnail.as_deref().map(|u| providers::youtube::artwork::at_pixels(u, (width * 2.0) as u32));
+    let decoded = sized.as_deref().and_then(|u| app.artwork(u, art_w.max(art_h), cx));
+    let r = if round { px(art_w / 2.0) } else { px(size::R_ART_MEDIUM) };
+    let art = div()
+        .w(px(art_w))
+        .h(px(art_h))
+        .rounded(r)
+        .overflow_hidden()
+        .bg(p.joe)
+        // gpui doesn't clip images to a parent's rounded corners: round the image itself.
+        .when_some(decoded, |d, dec| d.child(img(dec.image).size_full().rounded(r).object_fit(ObjectFit::Cover)));
+    let it = item.clone();
+    let menu_track = item.as_track();
+    let weak = cx.weak_entity();
+    div()
+        .id(id)
+        .w(px(width))
+        .flex_none()
+        .flex()
+        .flex_col()
+        .gap(px(6.0))
+        .cursor_pointer()
+        .child(div().relative().child(art).child(div().absolute().inset_0().rounded(r).hover(|s| s.bg(hsla(0.0, 0.0, 0.2, 0.3)))))
+        .child(
+            div()
+                .flex()
+                .flex_col()
+                .when(round, |d| d.items_center())
+                .child(div().line_clamp(2).ty(ty::BODY).text_color(p.primary).child(item.title.clone()))
+                .when(!item.subtitle.is_empty(), |d| d.child(div().truncate().ty(ty::BODY).text_color(p.secondary).child(item.subtitle.clone()))),
+        )
+        .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+            this.play_item(&it, Sonora::source(&it.title, SourceType::Home, Some(&it.id)), cx);
+        }))
+        .context_menu(move |menu, _, cx| match &menu_track {
+            Some(t) => track_menu(menu, t, weak.clone(), cx),
+            None => menu,
+        })
+        .into_any_element()
+}
+
+pub fn shelf_view(app: &mut Sonora, shelf: &Shelf, n: usize, cx: &mut Context<Sonora>) -> AnyElement {
+    use super::shelf::{ShelfKind, shelf_scroller, shelf_title};
+    let p = app.palette;
+    let open = shelf.see_all.clone().map(|link| -> Box<dyn Fn(&mut Sonora, &mut Window, &mut Context<Sonora>)> {
+        Box::new(move |this, _, cx| this.navigate(Route::Browse { id: link.browse_id.clone(), params: link.params.clone() }, cx))
+    });
+    let header = div()
+        .flex()
+        .flex_col()
+        .when_some(shelf.strapline.clone(), |d, s| d.child(div().ty(ty::CALLOUT).text_color(p.secondary).child(s)))
+        .child(shelf_title(app, ("shelf-title", n), shelf.title.clone().into(), open, cx));
+    let key = format!("shelf-{n}-{}", shelf.title);
+    let body = match shelf.layout {
+        ShelfLayout::Tracks => {
+            // Song shelves: four rows, any one plays the whole shelf from there.
+            let tracks: Vec<Track> = shelf.items.iter().filter_map(|i| i.as_track()).collect();
+            let ctx = RowContext {
+                id: leak_id(n),
+                tracks: std::rc::Rc::new(tracks),
+                source: Sonora::source(&shelf.title, SourceType::Home, None),
+                show_art: true,
+                show_album: false,
+                numbered: false,
+            };
+            let (col, gap) = app.shelf_columns(ShelfKind::Tracks);
+            let columns = track_columns(app, &ctx, col, cx);
+            shelf_scroller(app, key, columns, col, gap, cx)
+        }
+        _ => {
+            let kind = match shelf.layout {
+                ShelfLayout::Video => ShelfKind::Video,
+                ShelfLayout::Circle => ShelfKind::Circle,
+                _ => ShelfKind::Square,
+            };
+            let (col, gap) = app.shelf_columns(kind);
+            let items = shelf.items.clone();
+            let cards: Vec<AnyElement> = items.iter().enumerate().map(|(i, it)| div().w(px(col)).flex_none().child(card(app, it, (leak_id(n), i), col, cx)).into_any_element()).collect();
+            shelf_scroller(app, key, cards, col, gap, cx)
+        }
+    };
+    // `shelfSection`: 36px above each shelf.
+    div().flex().flex_col().pt(px(36.0)).child(header).child(body).into_any_element()
+}
+
+/// Track rows stacked four to a column, `width` wide.
+pub fn track_columns(app: &mut Sonora, ctx: &RowContext, width: f32, cx: &mut Context<Sonora>) -> Vec<AnyElement> {
+    let rows: Vec<AnyElement> = (0..ctx.tracks.len()).map(|i| track_row(app, ctx, i, cx)).collect();
+    let cols = ctx.tracks.len().div_ceil(4).max(1);
+    let mut columns: Vec<Vec<AnyElement>> = (0..cols).map(|_| Vec::new()).collect();
+    for (i, r) in rows.into_iter().enumerate() {
+        columns[i / 4].push(r);
+    }
+    columns.into_iter().map(|c| div().w(px(width)).flex_none().flex().flex_col().children(c).into_any_element()).collect()
+}
+
+pub fn grid(app: &mut Sonora, items: &[MusicItem], id: &'static str, cx: &mut Context<Sonora>) -> Div {
+    let cards: Vec<AnyElement> = items.iter().enumerate().map(|(i, it)| card(app, it, (id, i), 170.0, cx)).collect();
+    div().flex().flex_wrap().gap(px(20.0)).children(cards)
+}
+
+/// Element ids must be `'static`; shelves are few, so their names are interned once.
+pub fn leak_id(n: usize) -> &'static str {
+    use std::sync::Mutex;
+    static IDS: Mutex<Vec<&'static str>> = Mutex::new(Vec::new());
+    let mut ids = IDS.lock().unwrap();
+    while ids.len() <= n {
+        let s: &'static str = Box::leak(format!("shelf-{}", ids.len()).into_boxed_str());
+        ids.push(s);
+    }
+    ids[n]
+}
+
+/// A placeholder box with a shimmer (web `Skeleton`): a band of
+/// `--skeleton-shimmer` sweeping left to right every 1.6 s, ease-in-out.
+pub fn skeleton(id: impl Into<ElementId>, w: f32, h: f32, radius: f32, p: &crate::theme::Palette) -> AnyElement {
+    let shimmer = p.skeleton_shimmer;
+    // The band: transparent → shimmer → transparent, drawn as thin slices so
+    // the fade is exact (CSS `linear-gradient(90deg, transparent, shimmer 50%, transparent)`).
+    const SLICES: usize = 24;
+    let band = move |t: f32| {
+        let x = (t * 2.0 - 1.0) * w;
+        let slice = w / SLICES as f32;
+        div().absolute().top_0().bottom_0().left(px(x)).w(px(w)).flex().children((0..SLICES).map(move |i| {
+            let centre = (i as f32 + 0.5) / SLICES as f32;
+            let strength = 1.0 - (centre - 0.5).abs() * 2.0;
+            div().h_full().w(px(slice + 0.5)).flex_none().bg(Hsla { a: shimmer.a * strength, ..shimmer })
+        }))
+    };
+    div()
+        .relative()
+        .flex_none()
+        .w(px(w))
+        .h(px(h))
+        .rounded(px(radius))
+        .overflow_hidden()
+        .bg(p.skeleton)
+        .child(
+            div()
+                .absolute()
+                .inset_0()
+                .with_animation(id, Animation::new(std::time::Duration::from_millis(1600)).repeat().with_easing(ease_in_out), move |el, t| el.child(band(t))),
+        )
+        .into_any_element()
+}
+
+pub fn loading(app: &Sonora) -> AnyElement {
+    let p = app.palette;
+    div()
+        .flex()
+        .flex_col()
+        .gap(px(14.0))
+        .pt(px(44.0))
+        .child(skeleton("sk-title", 220.0, 28.0, 6.0, &p))
+        .children((0..3).map(|r| div().flex().gap(px(20.0)).children((0..5).map(move |c| skeleton(SharedString::from(format!("sk-{r}-{c}")), 170.0, 170.0, size::R_ART_MEDIUM, &p)))))
+        .into_any_element()
+}
+
+pub fn failure(app: &Sonora, message: &str, cx: &mut Context<Sonora>) -> AnyElement {
+    let p = app.palette;
+    div()
+        .flex()
+        .flex_col()
+        .items_center()
+        .gap(px(12.0))
+        .pt(px(80.0))
+        .child(svg_icon("circle-alert", 28.0, p.secondary))
+        .child(div().max_w(px(520.0)).text_center().ty(ty::TITLE_3).text_color(p.secondary).child(message.to_string()))
+        .child(pill_button("retry", Some("refresh-cw"), "Try Again", false, app, |a, _, cx| a.reload(cx), cx))
+        .into_any_element()
+}
+
+pub fn empty_state(app: &Sonora, icon_name: &str, title: &str, body: &str) -> AnyElement {
+    let p = app.palette;
+    div()
+        .flex()
+        .flex_col()
+        .items_center()
+        .gap(px(8.0))
+        .pt(px(80.0))
+        .child(svg_icon(icon_name, 36.0, p.tertiary))
+        .child(div().ty(ty::TITLE_2_EMPHASIZED).text_color(p.primary).child(title.to_string()))
+        .child(div().max_w(px(420.0)).text_center().ty(ty::BODY).text_color(p.secondary).child(body.to_string()))
+        .into_any_element()
+}

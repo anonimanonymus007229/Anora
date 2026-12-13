@@ -1,0 +1,211 @@
+<div align="center">
+
+<br/>
+
+<img src=".github/assets/logo.png" alt="Sonora" width="140" />
+
+# Sonora
+
+**A native music player for YouTube Music, Spotify and your own files, with lyrics that keep time word by word.**
+
+<br/>
+
+![Windows](https://img.shields.io/badge/windows-10%20·%2011-2b2a28?style=flat-square&labelColor=121110)
+![Rust](https://img.shields.io/badge/rust-1.99-b5651d?style=flat-square&labelColor=121110&logo=rust&logoColor=white)
+![GPUI](https://img.shields.io/badge/ui-gpui-6e6259?style=flat-square&labelColor=121110)
+![Memory](https://img.shields.io/badge/memory-%3C%20250%20MB-3fb950?style=flat-square&labelColor=121110)
+![No Electron](https://img.shields.io/badge/electron-none-c94fd8?style=flat-square&labelColor=121110)
+![License](https://img.shields.io/badge/license-GPL--3.0-8a63d2?style=flat-square&labelColor=121110)
+
+[![Download](https://img.shields.io/badge/download-Sonora--Setup.exe-f3ede2?style=for-the-badge&labelColor=161412)](https://github.com/skidium/Sonora/releases/latest)
+
+[Download](https://github.com/skidium/Sonora/releases/latest) · [Features](#features) · [Getting started](#getting-started) · [How it works](#how-it-works) · [Keys](#keys) · [Credits](#credits) · [Disclaimer](#disclaimer)
+
+</div>
+
+> [!IMPORTANT]
+> Sonora is not made by, affiliated with, or endorsed by YouTube, Google, Spotify or any lyrics service. It uses your own sessions and the same web endpoints those sites use, which their terms may not allow. Read the [disclaimer](#disclaimer) before signing in.
+
+---
+
+## Why
+
+Music on a PC usually means a browser tab or an Electron app, a few hundred megabytes for what is mostly a play button. Sonora is the player without the browser: written in Rust, drawn on the GPU with [GPUI](https://www.gpui.rs), and kept under **250 MB** of memory even with the full-screen player and lyrics open.
+
+Sonora started as a native port of the [BitChord](https://bitchord.in) web app and keeps its look and behaviour, then adds what only a desktop app can do: its own audio engine, local files, downloads and a window that stays out of your way.
+
+---
+
+<div align="center">
+
+<h2><a id="features"></a>Features</h2>
+
+<table>
+  <tr>
+    <td width="50%" valign="top">
+
+#### Listening
+- **YouTube Music**: home, search, albums, artists, playlists, your library and history.
+- **Spotify playlists and liked songs**, matched to YouTube Music and played from there.
+- **Your own music**: add folders and Sonora scans them.
+- **Downloads** with tags and artwork embedded.
+- **Artist pages** with full-bleed artwork, top songs, latest release and the bio.
+
+#### Lyrics
+- **15 providers raced in your order**: lrc.red, BiniLyrics, BetterLyrics, LyricsPlus, Unison, AMLL TTML DB, Spicy Lyrics, NetEase Cloud Music, PetitLyrics, KuGou, LRCLIB, YouTube Music, YouTube captions, Genius and more.
+- **Word and syllable timing** with a soft wipe, background vocals and duet sides.
+- **Letter-by-letter mode**: long words rise one letter at a time.
+- **Pick the source** per song from the lyrics panel.
+
+    </td>
+    <td width="50%" valign="top">
+
+#### Sound
+- **Native audio engine**: gapless playback, crossfade and **Automix** beat-matched blends.
+- **Equalizer, speed and skip silence.**
+- **Sleep timer** that fades out.
+
+#### The app
+- **Full-screen player** with an animated backdrop drawn from the artwork.
+- **Last.fm and ListenBrainz scrobbling**: pauses count, skips after the threshold still count.
+- **Discord presence** through the local Discord app. Sonora never asks for your Discord token.
+- **Sign in from your browser**: the Sonora extension hands over your YouTube Music and Spotify sessions, so there's no password to type into the app.
+- **Custom title bar**, light and dark themes, keyboard shortcuts for everything.
+
+    </td>
+  </tr>
+</table>
+
+</div>
+
+---
+
+## Getting started
+
+### Install
+
+Get `Sonora-Setup-1.0.0.exe` from the [latest release](https://github.com/skidium/Sonora/releases/latest) and run it. It installs for your user only, so it doesn't ask for admin rights. It adds Sonora to the Start menu, and you remove it from **Settings → Apps** like anything else.
+
+If you used BitChord's desktop build before, Sonora moves its settings, library and sign-ins over the first time it starts.
+
+### Sign in
+
+Open **Settings › Account**. Either pair the browser extension in [`extension/`](extension/) (load it unpacked in Chrome, Edge, Brave or Firefox) so Sonora follows the YouTube Music and Spotify accounts you use there, or sign in with Google directly. Everything Sonora keeps for an account goes in Windows Credential Manager, never in a file.
+
+### From source
+
+#### Prerequisites
+
+- Windows 10 or 11, x64 (macOS and Linux build, but are less tested)
+- The MSVC toolchain (Visual Studio Build Tools)
+- Rust 1.99 or newer
+
+#### Run it
+
+```powershell
+git clone https://github.com/skidium/Sonora.git
+cd Sonora
+cargo run --release -p sonora
+```
+
+Some sign-ins need keys of your own, read at build time or at launch from the environment. None are required to play music:
+
+| Variable | For |
+|---|---|
+| `SONORA_GOOGLE_CLIENT_ID`, `SONORA_GOOGLE_CLIENT_SECRET` | Signing in with Google without the extension |
+| `SONORA_SPOTIFY_CLIENT_ID` | Spotify's official API instead of the browser session |
+| `SONORA_LASTFM_API_KEY`, `SONORA_LASTFM_SECRET` | A built-in Last.fm app (otherwise you paste your own in Settings) |
+
+#### Build the installer
+
+Install [Inno Setup 6](https://jrsoftware.org/isinfo.php), then:
+
+```powershell
+cargo build --release -p sonora
+iscc installer\sonora.iss
+```
+
+You get `target\installer\Sonora-Setup-1.0.0.exe`.
+
+---
+
+## How it works
+
+```
+Sonora/
+├── crates/
+│   ├── ui/           # The window and every screen, on gpui-kit. Binary: sonora
+│   ├── state/        # Queue, player state machine, settings, sleep timer, scrobble rules
+│   ├── audio/        # Decoding, decks, gapless, crossfade, Automix, EQ, speed
+│   ├── providers/    # YouTube Music, Spotify, lyrics, local files, downloads, scrobbling
+│   ├── auth/         # Browser-extension bridge, Google device sign-in, Spotify PKCE
+│   ├── storage/      # SQLite library, settings JSON, the OS keychain
+│   ├── discord_rpc/  # Rich presence over Discord's local pipe
+│   └── model/        # Shared data types
+├── extension/        # Browser extension that hands your sessions to the app
+├── installer/        # Inno Setup script
+└── vendor/gpui-pre/  # GPUI with a few patches (smooth wheel scrolling, sub-pixel text, title-bar hit testing)
+```
+
+**Playing.** Sonora talks to YouTube Music's own InnerTube API, resolves a direct audio stream and plays it through its own engine (Symphonia to decode, cpal to output). Two decks make gapless playback, crossfades and Automix possible.
+
+**Lyrics.** Every enabled provider is asked at once and the best answer by your priority wins. TTML, enhanced LRC, karaoke formats (KRC, QRC, NetEase YRC), PetitLyrics' WSY and Spicy Lyrics' JSON all become one model of lines, words and syllables, which the lyrics view animates.
+
+**Memory.** Artwork is decoded at the size it's drawn, kept in a 40 MB budget and freed from the GPU when it's evicted. Views that animate redraw on their own, so the page underneath is never rebuilt for a frame.
+
+---
+
+<a id="keys"></a>
+
+## Keys
+
+| Key | Does |
+|---|---|
+| <kbd>Space</kbd> | Play / pause |
+| <kbd>Ctrl</kbd> <kbd>→</kbd> · <kbd>Ctrl</kbd> <kbd>←</kbd> | Next / previous track |
+| <kbd>→</kbd> · <kbd>←</kbd> | Forward / back 10 seconds |
+| <kbd>Ctrl</kbd> <kbd>↑</kbd> · <kbd>Ctrl</kbd> <kbd>↓</kbd> | Volume |
+| <kbd>M</kbd> · <kbd>S</kbd> · <kbd>R</kbd> | Mute · shuffle · repeat |
+| <kbd>L</kbd> · <kbd>Q</kbd> | Lyrics · up next |
+| <kbd>Ctrl</kbd> <kbd>K</kbd> · <kbd>Ctrl</kbd> <kbd>F</kbd> · <kbd>/</kbd> | Search |
+| <kbd>Alt</kbd> <kbd>←</kbd> · <kbd>Alt</kbd> <kbd>→</kbd> | Back / forward |
+| <kbd>Ctrl</kbd> <kbd>,</kbd> | Settings |
+| <kbd>Esc</kbd> | Close whatever's open |
+
+---
+
+## Known rough edges
+
+- **Soda Music (Qishui) lyrics aren't supported**: its API only answers requests signed by its own app.
+- **Spicy Lyrics needs a developer key.** Its API is invite-only; ask at [developers.spicylyrics.org](https://developers.spicylyrics.org) and paste the key in **Settings › Appearance**, under Spicy Lyrics.
+- The lyrics font is Apple's SF Pro Display, inherited from BitChord. Apple's licence only covers its own platforms, so swap it for an open font before you distribute builds widely.
+- Listen Together isn't in the native app yet.
+- Tests cover parsing, the queue, scrobbling and storage, not the screens.
+
+---
+
+<a id="credits"></a>
+
+## Credits
+
+Sonora is a fork of **[BitChord](https://bitchord.in)** and its web player, whose design, lyrics model and much of whose logic it ports to Rust. Thanks to the BitChord contributors.
+
+Lyrics come from the community and the services listed above; Sonora shows the credit each one sends. The DM Sans typeface is under the SIL Open Font License ([`crates/ui/fonts/DMSans-OFL.txt`](crates/ui/fonts/DMSans-OFL.txt)). The UI is built on [gpui-kit](https://github.com/longbridge/gpui-component) and Zed's [GPUI](https://www.gpui.rs).
+
+---
+
+<div align="center">
+
+<h2><a id="disclaimer"></a>Disclaimer</h2>
+
+Sonora is an independent, unofficial client. It is **not** associated with YouTube, Google, Spotify, Apple, Last.fm, Discord or any lyrics provider.
+
+It doesn't host or store anyone's music. It plays what your own accounts can already reach, through the same endpoints their websites use, which may be against those services' terms. **You use it at your own risk.**
+
+</div>
+
+---
+
+## License
+
+Sonora is free software under the [GNU General Public License v3.0](LICENSE), the same licence as BitChord. You may share and change it under the GPL's terms; a build you distribute must come with its source.

@@ -1,0 +1,27 @@
+[package]
+name = "sonora"
+description = "Sonora: a native music player for YouTube Music, Spotify and your own files"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+anyhow = "1.0.105"
+env_logger = "0.11.13"
+gpui-kit = "0.13.0"
+image = "0.25.10"
+log = "0.4.35"
+parking_lot = "0.13.0"
+model = { path = "../model" }
+state = { path = "../state" }
+storage = { path = "../storage" }
+audio = { path = "../audio" }
+providers = { path = "../providers" }
+auth = { path = "../auth" }
+discord_rpc = { path = "../discord_rpc" }
+open = "5"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+
+[target.'cfg(windows)'.build-dependencies]
+winresource = "0.1"

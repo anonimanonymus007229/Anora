@@ -1,0 +1,44 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <title>Sonora</title>
+  <link rel="stylesheet" href="popup.css">
+</head>
+<body>
+  <header>
+    <img src="icon/32.png" alt="" width="20" height="20">
+    <h1>Sonora Desktop</h1>
+    <span id="app" class="badge">…</span>
+  </header>
+
+  <section id="pairing" hidden>
+    <p id="ask-state">Open Sonora: this asks it to pair, and you choose <b>Allow</b> there.</p>
+    <div class="actions"><button id="ask">Ask Sonora to Pair</button></div>
+    <p class="or">Or, in Sonora, open <b>Settings › Account</b>, choose <b>Pair Extension</b> and paste the code it shows.</p>
+    <form id="pair-form">
+      <input id="code" inputmode="numeric" autocomplete="off" maxlength="12" placeholder="123456" required>
+      <button type="submit">Pair</button>
+    </form>
+  </section>
+
+  <section id="paired" hidden>
+    <label class="service">
+      <span><b>YouTube Music</b><small id="yt-state"></small></span>
+      <input type="checkbox" id="share-youtube">
+    </label>
+    <label class="service">
+      <span><b>Spotify</b><small id="sp-state"></small></span>
+      <input type="checkbox" id="share-spotify">
+    </label>
+    <div class="actions">
+      <button id="sync">Sync Now</button>
+      <button id="unpair" class="plain">Unpair</button>
+    </div>
+  </section>
+
+  <p id="message" role="status"></p>
+  <footer>Your sessions go only to Sonora on this computer.</footer>
+  <script src="popup.js"></script>
+</body>
+</html>

@@ -1,0 +1,404 @@
+//! YouTube Music over InnerTube. Browsing uses WEB_REMIX (the client
+//! music.youtube.com itself is); playback resolves direct stream URLs with
+//! the clients that return them (see `player.rs`). The web app did all of this
+//! through YouTube.js inside the page; natively there is no CORS, so requests
+//! go straight to youtubei.
+//!
+//! Signed in, requests carry either an OAuth bearer token or the account's
+//! cookies with a `SAPISIDHASH` signature, exactly as the extension signed
+//! them (`extension/lib/ytAuth.ts`, `DesktopYouTubeAuth.kt`).
+
+pub mod artwork;
+pub mod parse;
+pub mod player;
+
+use std::time::{SystemTime, UNIX_EPOCH};
+
+use anyhow::{Context, Result, bail};
+use model::*;
+use parking_lot::RwLock;
+use serde_json::{Value, json};
+use sha1::{Digest, Sha1};
+
+use crate::http;
+
+pub const MUSIC_ORIGIN: &str = "https://music.youtube.com";
+const WEB_REMIX_VERSION: &str = "1.20250219.01.00";
+
+/// The account a signed-in request speaks for.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Credentials {
+    /// Google OAuth access token (device sign-in).
+    Bearer(String),
+    /// The browser session's cookies, for SAPISIDHASH signing.
+    Cookies { cookie: String, auth_user: u32, page_id: Option<String> },
+}
+
+impl Credentials {
+    fn sapisid(cookie: &str) -> Option<&str> {
+        cookie.split(';').map(str::trim).find_map(|kv| {
+            let (k, v) = kv.split_once('=')?;
+            matches!(k, "SAPISID" | "__Secure-3PAPISID").then_some(v)
+        })
+    }
+
+    /// `SAPISIDHASH <ts>_<sha1(ts SAPISID origin)>`.
+    pub fn sapisid_hash(sapisid: &str, origin: &str, ts: u64) -> String {
+        let digest = Sha1::digest(format!("{ts} {sapisid} {origin}").as_bytes());
+        format!("SAPISIDHASH {ts}_{}", hex::encode(digest))
+    }
+
+    fn headers(&self) -> Vec<(String, String)> {
+        match self {
+            Credentials::Bearer(token) => vec![("Authorization".into(), format!("Bearer {token}"))],
+            Credentials::Cookies { cookie, auth_user, page_id } => {
+                let ts = SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0);
+                let mut out = vec![("Cookie".into(), cookie.clone()), ("X-Goog-AuthUser".into(), auth_user.to_string())];
+                if let Some(sapisid) = Self::sapisid(cookie) {
+                    out.push(("Authorization".into(), Self::sapisid_hash(sapisid, MUSIC_ORIGIN, ts)));
+                }
+                if let Some(page) = page_id {
+                    out.push(("X-Goog-PageId".into(), page.clone()));
+                }
+                out
+            }
+        }
+    }
+}
+
+/// The signed-in account, as the sidebar shows it.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Account {
+    pub name: String,
+    pub handle: Option<String>,
+    pub photo: Option<String>,
+}
+
+pub struct YouTube {
+    hl: RwLock<String>,
+    gl: RwLock<String>,
+    visitor_data: RwLock<Option<String>>,
+    credentials: RwLock<Option<Credentials>>,
+}
+
+impl Default for YouTube {
+    fn default() -> Self {
+        Self::new("en", "US")
+    }
+}
+
+impl YouTube {
+    pub fn new(hl: &str, gl: &str) -> Self {
+        Self {
+            hl: RwLock::new(hl.into()),
+            gl: RwLock::new(gl.into()),
+            visitor_data: RwLock::new(None),
+            credentials: RwLock::new(None),
+        }
+    }
+
+    pub fn set_locale(&self, hl: &str, gl: &str) {
+        *self.hl.write() = hl.into();
+        *self.gl.write() = gl.into();
+    }
+
+    pub fn set_credentials(&self, credentials: Option<Credentials>) {
+        *self.credentials.write() = credentials;
+    }
+
+    pub fn signed_in(&self) -> bool {
+        self.credentials.read().is_some()
+    }
+
+    pub fn visitor_data(&self) -> Option<String> {
+        self.visitor_data.read().clone()
+    }
+
+    fn context(&self) -> Value {
+        let mut client = json!({
+            "clientName": "WEB_REMIX",
+            "clientVersion": WEB_REMIX_VERSION,
+            "hl": *self.hl.read(),
+            "gl": *self.gl.read(),
+        });
+        if let Some(v) = self.visitor_data.read().as_ref() {
+            client["visitorData"] = json!(v);
+        }
+        json!({ "client": client, "user": { "lockedSafetyMode": false } })
+    }
+
+    /// POSTs to `youtubei/v1/<endpoint>` as WEB_REMIX.
+    pub fn call(&self, endpoint: &str, mut body: Value) -> Result<Value> {
+        body["context"] = self.context();
+        let url = format!("{MUSIC_ORIGIN}/youtubei/v1/{endpoint}?prettyPrint=false");
+        let mut headers: Vec<(String, String)> = vec![
+            ("Origin".into(), MUSIC_ORIGIN.into()),
+            ("Referer".into(), format!("{MUSIC_ORIGIN}/")),
+            ("X-YouTube-Client-Name".into(), "67".into()),
+            ("X-YouTube-Client-Version".into(), WEB_REMIX_VERSION.into()),
+        ];
+        if let Some(v) = self.visitor_data.read().as_ref() {
+            headers.push(("X-Goog-Visitor-Id".into(), v.clone()));
+        }
+        if let Some(c) = self.credentials.read().as_ref() {
+            headers.extend(c.headers());
+        }
+        let refs: Vec<(&str, &str)> = headers.iter().map(|(k, v)| (k.as_str(), v.as_str())).collect();
+        let resp = http::post_json(&url, &refs, &body).with_context(|| format!("youtubei {endpoint}"))?;
+        if let Some(v) = parse::at(&resp, "/responseContext/visitorData").as_str() {
+            let mut slot = self.visitor_data.write();
+            if slot.is_none() {
+                *slot = Some(v.to_string());
+            }
+        }
+        if let Some(err) = resp.get("error") {
+            bail!("YouTube: {}", err["message"].as_str().unwrap_or("request refused"));
+        }
+        Ok(resp)
+    }
+
+    /// Browses as the Android Music app: YouTube serves its timed lyrics only
+    /// to the phone (web `browseAsAndroidMusic`).
+    pub fn browse_as_android_music(&self, browse_id: &str) -> Result<Value> {
+        const VERSION: &str = "7.21.50";
+        let mut client = json!({
+            "clientName": "ANDROID_MUSIC",
+            "clientVersion": VERSION,
+            "clientFormFactor": "SMALL_FORM_FACTOR",
+            "androidSdkVersion": 33,
+            "osName": "Android",
+            "osVersion": "13",
+            "platform": "MOBILE",
+            "userAgent": format!("com.google.android.apps.youtube.music/{VERSION} (Linux; U; Android 13) gzip"),
+            "hl": *self.hl.read(),
+            "gl": *self.gl.read(),
+        });
+        if let Some(v) = self.visitor_data.read().as_ref() {
+            client["visitorData"] = json!(v);
+        }
+        let body = json!({ "context": { "client": client }, "browseId": browse_id });
+        let url = format!("{MUSIC_ORIGIN}/youtubei/v1/browse?alt=json&prettyPrint=false");
+        let ua = format!("com.google.android.apps.youtube.music/{VERSION} (Linux; U; Android 13) gzip");
+        let resp = http::post_json(&url, &[("User-Agent", ua.as_str()), ("X-YouTube-Client-Name", "21"), ("X-YouTube-Client-Version", VERSION)], &body)
+            .context("youtubei browse (Android Music)")?;
+        if let Some(err) = resp.get("error") {
+            bail!("YouTube: {}", err["message"].as_str().unwrap_or("request refused"));
+        }
+        Ok(resp)
+    }
+
+    /// Makes sure there's a visitor id, which the player clients need.
+    pub fn ensure_visitor(&self) -> Result<String> {
+        if let Some(v) = self.visitor_data() {
+            return Ok(v);
+        }
+        self.call("browse", json!({ "browseId": "FEmusic_home" }))?;
+        self.visitor_data().context("YouTube gave no visitor id")
+    }
+
+    pub fn browse(&self, browse_id: &str, params: Option<&str>) -> Result<Value> {
+        let mut body = json!({ "browseId": browse_id });
+        if let Some(p) = params {
+            body["params"] = json!(p);
+        }
+        self.call("browse", body)
+    }
+
+    pub fn home(&self) -> Result<HomePage> {
+        let first = self.browse("FEmusic_home", None)?;
+        let mut page = parse::home(&first);
+        // Two more pages of shelves, as the web home loads on scroll.
+        let mut token = parse::home_continuation(&first);
+        for _ in 0..2 {
+            let Some(t) = token.take() else { break };
+            let more = self.call("browse", json!({ "continuation": t }))?;
+            page.shelves.extend(parse::home(&more).shelves);
+            token = parse::home_continuation(&more);
+        }
+        Ok(page)
+    }
+
+    pub fn new_releases(&self) -> Result<BrowsePage> {
+        Ok(parse::browse_page(&self.browse("FEmusic_new_releases", None)?))
+    }
+
+    pub fn explore(&self) -> Result<BrowsePage> {
+        Ok(parse::browse_page(&self.browse("FEmusic_explore", None)?))
+    }
+
+    pub fn moods_and_genres(&self) -> Result<Vec<CategoryGroup>> {
+        Ok(parse::categories(&self.browse("FEmusic_moods_and_genres", None)?))
+    }
+
+    pub fn browse_page(&self, id: &str, params: Option<&str>) -> Result<BrowsePage> {
+        Ok(parse::browse_page(&self.browse(id, params)?))
+    }
+
+    pub fn album(&self, id: &str) -> Result<AlbumPage> {
+        Ok(parse::album(id, &self.browse(id, None)?))
+    }
+
+    /// The whole playlist, following continuations (capped at 5,000 rows).
+    pub fn playlist(&self, id: &str) -> Result<PlaylistPage> {
+        let id = if id.starts_with("VL") || id.starts_with("FE") { id.to_string() } else { format!("VL{id}") };
+        let (mut page, mut token) = parse::playlist(&id, &self.browse(&id, None)?);
+        while let Some(t) = token.take() {
+            if page.tracks.len() >= 5000 {
+                break;
+            }
+            let more = self.call("browse", json!({ "continuation": t }))?;
+            let (rows, next) = parse::playlist_continuation(&more);
+            if rows.is_empty() {
+                break;
+            }
+            page.tracks.extend(rows);
+            token = next;
+        }
+        Ok(page)
+    }
+
+    pub fn artist(&self, id: &str) -> Result<ArtistPage> {
+        Ok(parse::artist(id, &self.browse(id, None)?))
+    }
+
+    pub fn search(&self, query: &str, filter: Option<SearchFilter>) -> Result<SearchResults> {
+        let mut body = json!({ "query": query });
+        if let Some(f) = filter {
+            body["params"] = json!(f.params());
+        }
+        Ok(parse::search(&self.call("search", body)?))
+    }
+
+    pub fn suggestions(&self, input: &str) -> Result<Suggestions> {
+        Ok(parse::suggestions(&self.call("music/get_search_suggestions", json!({ "input": input }))?))
+    }
+
+    /// A song's radio (YouTube Music's RDAMVM mix).
+    pub fn radio(&self, video_id: &str) -> Result<Vec<Track>> {
+        let resp = self.call(
+            "next",
+            json!({ "videoId": video_id, "playlistId": format!("RDAMVM{video_id}"), "isAudioOnly": true, "params": "wAEB" }),
+        )?;
+        Ok(parse::radio(&resp))
+    }
+
+    /// The lyrics tab's plain text and source, if the song has one.
+    pub fn lyrics(&self, video_id: &str) -> Result<Option<(String, Option<String>)>> {
+        let next = self.call("next", json!({ "videoId": video_id, "isAudioOnly": true }))?;
+        let Some(id) = parse::lyrics_browse_id(&next) else { return Ok(None) };
+        Ok(parse::lyrics(&self.browse(&id, None)?))
+    }
+
+    /// Library pages (signed in).
+    pub fn library(&self, browse_id: &str) -> Result<BrowsePage> {
+        if !self.signed_in() {
+            bail!("Sign in to YouTube Music to see your library");
+        }
+        self.browse_page(browse_id, None)
+    }
+
+    pub fn account(&self) -> Result<Account> {
+        let resp = self.call("account/account_menu", json!({}))?;
+        let h = parse::at(&resp, "/actions/0/openPopupAction/popup/multiPageMenuRenderer/header/activeAccountHeaderRenderer");
+        let name = parse::text(&h["accountName"]);
+        if name.is_empty() {
+            bail!("YouTube didn't recognise the session");
+        }
+        let handle = parse::text(&h["channelHandle"]);
+        Ok(Account { name, handle: (!handle.is_empty()).then_some(handle), photo: parse::thumbnail(&h["accountPhoto"]) })
+    }
+
+    /// Favorite / unfavorite a song (the like endpoints).
+    pub fn set_liked(&self, video_id: &str, liked: bool) -> Result<()> {
+        let endpoint = if liked { "like/like" } else { "like/removelike" };
+        self.call(endpoint, json!({ "target": { "videoId": video_id } })).map(|_| ())
+    }
+
+    /// Add an album or playlist to the library (the header's toggle target).
+    pub fn set_saved(&self, playlist_id: &str, saved: bool) -> Result<()> {
+        let endpoint = if saved { "like/like" } else { "like/removelike" };
+        self.call(endpoint, json!({ "target": { "playlistId": playlist_id } })).map(|_| ())
+    }
+
+    /// The account's playlists that can take a song (Add to Playlist).
+    pub fn editable_playlists(&self, video_id: &str) -> Result<Vec<(String, String)>> {
+        let resp = self.call("playlist/get_add_to_playlist", json!({ "videoIds": [video_id] }))?;
+        let list = parse::at(&resp, "/contents/0/addToPlaylistRenderer/playlists");
+        Ok(list
+            .as_array()
+            .map(|a| a.as_slice())
+            .unwrap_or(&[])
+            .iter()
+            .filter_map(|p| {
+                let r = p.get("playlistAddToOptionRenderer")?;
+                let id = r["playlistId"].as_str()?;
+                (id != "LM").then(|| (id.to_string(), parse::text(&r["title"])))
+            })
+            .collect())
+    }
+
+    pub fn add_to_playlist(&self, playlist_id: &str, video_id: &str) -> Result<()> {
+        self.call(
+            "browse/edit_playlist",
+            json!({ "playlistId": playlist_id.trim_start_matches("VL"), "actions": [{ "action": "ACTION_ADD_VIDEO", "addedVideoId": video_id }] }),
+        )
+        .map(|_| ())
+    }
+
+    pub fn remove_from_playlist(&self, playlist_id: &str, video_id: &str, set_video_id: &str) -> Result<()> {
+        self.call(
+            "browse/edit_playlist",
+            json!({ "playlistId": playlist_id.trim_start_matches("VL"), "actions": [{ "action": "ACTION_REMOVE_VIDEO", "removedVideoId": video_id, "setVideoId": set_video_id }] }),
+        )
+        .map(|_| ())
+    }
+
+    /// A private playlist of these songs (Spotify import).
+    pub fn create_playlist(&self, title: &str, video_ids: &[String]) -> Result<String> {
+        let resp = self.call("playlist/create", json!({ "title": title, "privacyStatus": "PRIVATE", "videoIds": video_ids }))?;
+        resp["playlistId"].as_str().map(String::from).context("YouTube didn't return the new playlist")
+    }
+}
+
+/// The search scopes (shared/…/model/Models.kt SearchFilter).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SearchFilter {
+    Songs,
+    Videos,
+    Albums,
+    Artists,
+    CommunityPlaylists,
+    FeaturedPlaylists,
+}
+
+impl SearchFilter {
+    pub fn params(self) -> &'static str {
+        match self {
+            Self::Songs => "EgWKAQIIAWoKEAkQBRAKEAMQBA%3D%3D",
+            Self::Videos => "EgWKAQIQAWoKEAkQChAFEAMQBA%3D%3D",
+            Self::Albums => "EgWKAQIYAWoKEAkQChAFEAMQBA%3D%3D",
+            Self::Artists => "EgWKAQIgAWoKEAkQChAFEAMQBA%3D%3D",
+            Self::CommunityPlaylists => "EgeKAQQoAEABagoQAxAEEAoQCRAF",
+            Self::FeaturedPlaylists => "EgeKAQQoADgBagwQDhAKEAMQBRAJEAQ%3D",
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn sapisid_hash_matches_the_known_shape() {
+        // sha1("1700000000 abc https://music.youtube.com")
+        let h = Credentials::sapisid_hash("abc", MUSIC_ORIGIN, 1_700_000_000);
+        assert!(h.starts_with("SAPISIDHASH 1700000000_"));
+        assert_eq!(h.len(), "SAPISIDHASH 1700000000_".len() + 40);
+    }
+
+    #[test]
+    fn finds_sapisid_in_a_cookie_header() {
+        let c = "SID=1; SAPISID=xyz/abc; HSID=2";
+        assert_eq!(Credentials::sapisid(c), Some("xyz/abc"));
+    }
+}

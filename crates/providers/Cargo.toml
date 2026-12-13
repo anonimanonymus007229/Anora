@@ -1,0 +1,27 @@
+[package]
+name = "providers"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+anyhow = "1.0.105"
+base64 = "0.22"
+hex = "0.4.3"
+lofty = "0.26.0"
+log = "0.4.35"
+md5 = "0.8.1"
+model = { path = "../model" }
+parking_lot = "0.13.0"
+regex = "1.13.2"
+roxmltree = "0.21"
+serde = { version = "1.0.230", features = ["derive"] }
+serde_json = "1.0.157"
+sha1 = "0.10"
+ureq = { version = "2", features = ["json"] }
+unicode-normalization = "0.1"
+url = "2.5.9"
+walkdir = "2"
+
+[dev-dependencies]
+audio = { path = "../audio" }

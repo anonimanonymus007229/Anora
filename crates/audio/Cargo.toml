@@ -1,0 +1,16 @@
+[package]
+name = "audio"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+anyhow = "1.0.105"
+cpal = "0.15"
+crossbeam-channel = "0.5.17"
+log = "0.4.35"
+model = { path = "../model" }
+parking_lot = "0.13.0"
+symphonia = { version = "0.5", features = ["all"] }
+ureq = { version = "2", features = ["json"] }
+url = "2.5.9"
