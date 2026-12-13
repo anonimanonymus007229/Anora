@@ -21,6 +21,8 @@ use serde_json::{Value, json};
 
 /// BitChord's own Discord application (shared/…/DiscordApplication.kt).
 pub const DISCORD_CLIENT_ID: &str = "1543679166967193620";
+/// The name the activity asks to be shown under.
+pub const APP_NAME: &str = "Sonora";
 
 const OP_HANDSHAKE: u32 = 0;
 const OP_FRAME: u32 = 1;
@@ -157,6 +159,9 @@ impl Activity {
             timestamps.insert("end".into(), json!(v));
         }
         let mut out = json!({
+            // "Listening to Sonora": Discord names the activity after the
+            // application unless the client asks for another name.
+            "name": APP_NAME,
             "type": self.kind as u8,
             "status_display_type": self.status_display,
             "details": self.details,

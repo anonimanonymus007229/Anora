@@ -156,6 +156,9 @@ pub struct Sonora {
     pub nerd_stats_open: bool,
     /// The first-run guide's step, while it is open.
     pub onboarding: Option<usize>,
+    /// Private session: nothing goes to Last.fm, ListenBrainz or Discord
+    /// until it is turned off. Never saved, so a restart ends it.
+    pub private_session: bool,
     pub search_input: Entity<InputState>,
     pub suggestions: Option<Suggestions>,
     suggest_seq: u64,
@@ -316,6 +319,7 @@ impl Sonora {
             full_screen: None,
             nerd_stats_open: false,
             onboarding: None,
+            private_session: false,
             search_input,
             suggestions: None,
             suggest_seq: 0,

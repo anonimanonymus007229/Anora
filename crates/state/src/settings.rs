@@ -370,6 +370,13 @@ pub struct PresenceButton {
     pub label: String,
     /// Supports `{song_name}`, `{artist_name}`, `{album_name}`, `{video_id}`.
     pub url: String,
+    /// Shown on the Discord card; each button can be turned off on its own.
+    #[serde(default = "shown_by_default")]
+    pub shown: bool,
+}
+
+fn shown_by_default() -> bool {
+    true
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -391,8 +398,8 @@ impl Default for DiscordSettings {
             lead_with_song: true,
             show_buttons: true,
             buttons: vec![
-                PresenceButton { label: "Listen on YouTube Music".into(), url: "https://music.youtube.com/watch?v={video_id}".into() },
-                PresenceButton { label: "Get Sonora".into(), url: "https://github.com/skidium/Sonora".into() },
+                PresenceButton { label: "Listen on YouTube Music".into(), url: "https://music.youtube.com/watch?v={video_id}".into(), shown: true },
+                PresenceButton { label: "Get Sonora".into(), url: "https://github.com/skidium/Sonora".into(), shown: true },
             ],
         }
     }

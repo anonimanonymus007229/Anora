@@ -729,6 +729,12 @@ impl Sonora {
         };
         vec![
             group(self, "Services", vec![lastfm, lb]),
+            group(self, "Privacy", vec![row(
+                self,
+                "Private session",
+                "Stop scrobbling and hide your Discord status for now. Ends when you turn it off or restart Sonora; also in the player's … menu.",
+                switch("private", self.private_session, self, |a, on, cx| a.set_private_session(on, cx), cx),
+            )]),
             group(self, "Rules", vec![
                 row(self, "Send “Now Playing”", "", switch("np", s.send_now_playing, self, |a, on, cx| a.update_settings(cx, |s| s.scrobble.send_now_playing = on), cx)),
                 row(self, "Main artist only", "Songs scrobble under their main artist: “A, B & C” and “A feat. B” scrobble as “A”", div().into_any_element()),
@@ -740,7 +746,25 @@ impl Sonora {
     fn settings_discord(&mut self, cx: &mut Context<Self>) -> Vec<AnyElement> {
         let d = self.settings.discord.clone();
         let status = self.presence_status();
-        let buttons: Vec<AnyElement> = d.buttons.iter().map(|b| row(self, &b.label, &b.url, div().into_any_element())).collect();
+        let buttons: Vec<AnyElement> = d
+            .buttons
+            .iter()
+            .enumerate()
+            .map(|(i, b)| {
+                let control = switch(("presence-button", i), b.shown && d.show_buttons, self, move |a, on, cx| {
+                    a.update_settings(cx, |s| {
+                        if let Some(b) = s.discord.buttons.get_mut(i) {
+                            b.shown = on;
+                        }
+                        // Turning one on brings the buttons back if all were off.
+                        if on {
+                            s.discord.show_buttons = true;
+                        }
+                    })
+                }, cx);
+                row(self, &b.label, &b.url, control)
+            })
+            .collect();
         vec![
             group(self, "Rich Presence", vec![
                 row(self, "Show what I'm listening to", "Through the Discord app on this computer. No Discord token is asked for or stored.", switch("discord-on", d.enabled, self, |a, on, cx| a.update_settings(cx, |s| s.discord.enabled = on), cx)),

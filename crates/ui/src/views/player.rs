@@ -874,6 +874,10 @@ pub(crate) fn player_menu(menu: gpui_kit::component::menu::PopupMenu, weak: Weak
         }));
     }
     m.separator()
+        .item(act(
+            if a.private_session { "End Private Session".into() } else { "Private Session".into() },
+            |a, cx| a.set_private_session(!a.private_session, cx),
+        ))
         .item(act("Full Screen Player".into(), |a, cx| a.open_full_screen(cx)))
         .item(act(if a.nerd_stats_open { "Hide Stats for Nerds".into() } else { "Stats for Nerds".into() }, |a, _| a.nerd_stats_open = !a.nerd_stats_open))
         .item(act("Audio Pipeline…".into(), |a, _| a.dialog = Some(crate::views::dialogs::DialogRequest::Pipeline)))

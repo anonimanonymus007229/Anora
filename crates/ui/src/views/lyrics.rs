@@ -383,6 +383,15 @@ impl Sonora {
                 // `display: block`), so the lines never jump as they come and go.
                 let background = line.background.as_ref().map(|b| {
                     let bg_inks = Inks { primary: blend(inks.primary, rgb_hex(0x888888), 0.5), unsung: blend(inks.unsung, rgb_hex(0x888888), 0.5), line: blend(inks.line, rgb_hex(0x888888), 0.5), ..inks };
+                    // Adlibs sit on their singer's side: a duet partner's line on
+                    // the right takes its background vocals with it.
+                    let aligned;
+                    let b: &LyricLine = if b.alignment == line.alignment {
+                        b
+                    } else {
+                        aligned = LyricLine { alignment: line.alignment, ..(**b).clone() };
+                        &aligned
+                    };
                     div().child(self.line_words(b, is_active, was_active.then_some(since), at, m.size * m.background, 1.1, bg_inks, window))
                 });
                 let t = line.time_ms as f64 / 1000.0;
@@ -411,6 +420,11 @@ impl Sonora {
                 super::glide::glide(div().opacity(opacity).when(!line.is_gap(), |d| d.mb(px(m.spacing))).child(row), travel).into_any_element(),
             );
         }
+        // The credit under the last line glides with it, instead of jumping to
+        // its new place as the lines slide.
+        let footer_travel = travels.last().copied().unwrap_or(0.0);
+        travels.push(footer_travel);
+        let footer = div().px(px(10.0)).pt(px(20.0)).pb(px(viewport * 0.5)).text_size(px(m.size * 0.5)).font_weight(FontWeight::NORMAL).text_color(inks.line).opacity(0.8).child(format!("Lyrics from {}", r.label));
         let tops_sink = self.lyric_view.tops.clone();
         let viewport_sink = self.lyric_view.tops.clone();
         let inline = m.inline;
@@ -427,7 +441,7 @@ impl Sonora {
             .line_height(relative(1.2))
             .children(rows)
             // am-lyrics' footer: half size, secondary, then half a screen of room.
-            .child(div().px(px(10.0)).pt(px(20.0)).pb(px(viewport * 0.5)).text_size(px(m.size * 0.5)).font_weight(FontWeight::NORMAL).text_color(inks.line).opacity(0.8).child(format!("Lyrics from {}", r.label)))
+            .child(super::glide::glide(footer, footer_travel))
             .on_children_prepainted(move |bounds, _, _| {
                 let Some(first) = bounds.first() else { return };
                 let shift = |i: usize| travels.get(i).copied().unwrap_or(0.0);

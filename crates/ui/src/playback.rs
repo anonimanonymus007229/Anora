@@ -719,6 +719,10 @@ impl Sonora {
     }
 
     fn send_scrobble_at(&mut self, track: &Track, submit: bool, started_at: i64, cx: &mut Context<Self>) {
+        if self.private_session {
+            log::info!("private session: {} not sent", if submit { "scrobble" } else { "now playing" });
+            return;
+        }
         let s = &self.settings.scrobble;
         let artist = main_artist(track);
         let item = providers::scrobble::Scrobble {
@@ -809,8 +813,22 @@ impl Sonora {
 
     // ---- Discord ---------------------------------------------------------------------
 
+    /// Turns the private session on or off: while on, no scrobbles, no "now
+    /// playing" and no Discord status.
+    pub fn set_private_session(&mut self, on: bool, cx: &mut Context<Self>) {
+        self.private_session = on;
+        self.sync_presence_worker();
+        self.presence_sent = None;
+        self.toast(if on {
+            "Private session: nothing goes to Last.fm or Discord until you turn it off or restart Sonora"
+        } else {
+            "Private session ended"
+        });
+        cx.notify();
+    }
+
     pub fn sync_presence_worker(&mut self) {
-        if self.settings.discord.enabled {
+        if self.settings.discord.enabled && !self.private_session {
             if self.presence.is_none() {
                 self.presence = Some(discord_rpc::Presence::start(discord_rpc::DISCORD_CLIENT_ID));
                 self.presence_sent = None;
@@ -856,7 +874,7 @@ impl Sonora {
                     state::ActivityKind::Watching => discord_rpc::ActivityType::Watching,
                 };
                 let buttons = if d.show_buttons {
-                    d.buttons.iter().map(|b| discord_rpc::Button { label: b.label.clone(), url: b.url.clone() }).collect()
+                    d.buttons.iter().filter(|b| b.shown).map(|b| discord_rpc::Button { label: b.label.clone(), url: b.url.clone() }).collect()
                 } else {
                     Vec::new()
                 };

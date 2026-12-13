@@ -410,31 +410,58 @@ impl Library for WebLibrary {
     }
 }
 
-/// A Spotify row's YouTube Music counterpart: the matcher's best Songs hit
-/// for "title artist", else the first hit (SpotifyImporter.matchTrack).
+/// A Spotify row's YouTube Music counterpart: the same song by the same
+/// artist, never a cover or a namesake. The Songs search for "title artist"
+/// is tried first, then one that adds every artist and the album; a song
+/// whose artists share none with the Spotify row's is never taken, so a row
+/// with no true match stays "Not on YouTube Music" rather than playing a
+/// cover.
 pub fn match_on_youtube(yt: &YouTube, t: &SpotifyTrack) -> Result<Option<Track>> {
-    let query = format!("{} {}", t.title, t.artists.first().map(String::as_str).unwrap_or(""));
-    let results = yt.search(&query, Some(SearchFilter::Songs))?;
-    let candidates: Vec<Candidate> = results
-        .songs
-        .iter()
-        .map(|s| Candidate {
-            title: s.title.clone(),
-            artist: model::join_artists(&s.artists),
-            album: s.album.as_ref().map(|a| a.name.clone()),
-            duration_sec: s.duration_sec,
-            explicit: Some(s.explicit),
-        })
-        .collect();
     let target = Candidate {
         title: t.title.clone(),
         artist: t.artists.join(", "),
         album: t.album.clone(),
-        duration_sec: Some(t.duration_sec),
+        duration_sec: Some(t.duration_sec).filter(|d| *d > 0),
         explicit: Some(t.explicit),
     };
-    let pick = matcher::best(&candidates, &target).or((!results.songs.is_empty()).then_some(0));
-    Ok(pick.and_then(|i| results.songs[i].as_track()))
+    let first_artist = t.artists.first().map(String::as_str).unwrap_or("");
+    let mut queries = vec![format!("{} {}", t.title, first_artist)];
+    let wider = format!("{} {} {}", t.title, t.artists.join(" "), t.album.as_deref().unwrap_or(""));
+    if wider.trim() != queries[0].trim() {
+        queries.push(wider);
+    }
+    let mut last_err = None;
+    for query in queries {
+        let results = match yt.search(query.trim(), Some(SearchFilter::Songs)) {
+            Ok(r) => r,
+            Err(e) => {
+                last_err = Some(e);
+                continue;
+            }
+        };
+        let candidates: Vec<Candidate> = results
+            .songs
+            .iter()
+            .map(|s| Candidate {
+                title: s.title.clone(),
+                artist: model::join_artists(&s.artists),
+                album: s.album.as_ref().map(|a| a.name.clone()),
+                duration_sec: s.duration_sec,
+                explicit: Some(s.explicit),
+            })
+            .collect();
+        let pick = matcher::ranked(&candidates, &target)
+            .into_iter()
+            .map(|(i, _)| i)
+            .find(|&i| target.artist.trim().is_empty() || matcher::shares_artist(&target.artist, &candidates[i].artist));
+        if let Some(i) = pick {
+            return Ok(results.songs[i].as_track());
+        }
+    }
+    match last_err {
+        Some(e) => Err(e),
+        None => Ok(None),
+    }
 }
 
 #[cfg(test)]

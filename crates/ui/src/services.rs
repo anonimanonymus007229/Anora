@@ -1011,13 +1011,14 @@ pub fn open_url(url: &str) -> Result<()> {
 /// How many Spotify songs are looked up on YouTube Music at once (the web
 /// app's MATCH_PARALLELISM).
 const MATCHES_AT_ONCE: usize = 6;
+// The key's "2": matches made before artists had to agree are dropped.
 const MATCH_FOUND_TTL: i64 = 30 * 24 * 3600;
 const MATCH_MISSING_TTL: i64 = 24 * 3600;
 
 /// A Spotify song's remembered YouTube Music match: `Some(None)` when it was
 /// looked up and not found, `None` when it was never looked up.
 fn remembered_match(db: &storage::Database, spotify_id: &str) -> Option<Option<Track>> {
-    let v = db.cache_get(&format!("spotify-match:{spotify_id}"))?;
+    let v = db.cache_get(&format!("spotify-match2:{spotify_id}"))?;
     if v == "missing" {
         return Some(None);
     }
@@ -1025,7 +1026,7 @@ fn remembered_match(db: &storage::Database, spotify_id: &str) -> Option<Option<T
 }
 
 fn remember_match(db: &storage::Database, spotify_id: &str, found: Option<&Track>) {
-    let key = format!("spotify-match:{spotify_id}");
+    let key = format!("spotify-match2:{spotify_id}");
     let stored = match found {
         Some(t) => serde_json::to_string(t).ok().map(|v| (v, MATCH_FOUND_TTL)),
         None => Some(("missing".to_string(), MATCH_MISSING_TTL)),
