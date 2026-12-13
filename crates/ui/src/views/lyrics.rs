@@ -517,11 +517,22 @@ impl Sonora {
 
     #[allow(clippy::too_many_arguments)]
     fn word(&mut self, index: usize, w: &LyricWord, pre: Option<f64>, active: bool, leaving: Option<f64>, at: f64, size: f32, inks: Inks, window: &mut Window) -> AnyElement {
-        if self.settings.lyrics.letter_by_letter {
-            return self.word_letters(index, w, pre, active, leaving, at, size, inks, window);
-        }
         let text = w.text.trim().to_string();
         let text_el = |color: Hsla| div().whitespace_nowrap().text_color(color).child(text.clone());
+        // Letter by letter, only a word that is moving is split into letters:
+        // the one being sung, or one whose letters are still rising. Every
+        // other word is drawn whole, as here (it looks the same, the letters
+        // sit at their kerned places), which keeps the frame cheap.
+        if self.settings.lyrics.letter_by_letter && active {
+            let started = at >= w.start_ms as f64 || pre.is_some_and(|from| at >= from);
+            if at >= w.end_ms as f64 + LETTER_LIFT_MS {
+                // Every letter has finished rising.
+                return super::glide::glide(div().id(("word", index)).child(text_el(inks.primary)), -3.0).into_any_element();
+            }
+            if started {
+                return self.word_letters(index, w, pre, at, size, inks, window);
+            }
+        }
         // Inactive lines are one colour; a line that just stopped being current eases back to it.
         if !active {
             let base = if inks.flat { inks.line } else { inks.line };
@@ -594,9 +605,11 @@ impl Sonora {
     /// "Letter-by-letter lyrics": the word laid out letter by letter, the same
     /// wipe running across it, and each letter lifting 3 px as the wipe
     /// reaches it, instead of the whole word at its start.
+    ///
+    /// Only for a word of the current line that has started and is still moving.
     #[allow(clippy::too_many_arguments)]
-    fn word_letters(&mut self, index: usize, w: &LyricWord, pre: Option<f64>, active: bool, leaving: Option<f64>, at: f64, size: f32, inks: Inks, window: &mut Window) -> AnyElement {
-        const LIFT_MS: f64 = 800.0;
+    fn word_letters(&mut self, index: usize, w: &LyricWord, pre: Option<f64>, at: f64, size: f32, inks: Inks, window: &mut Window) -> AnyElement {
+        const LIFT_MS: f64 = LETTER_LIFT_MS;
         let feather = 30.0;
         let text = w.text.trim();
         let lead_trim = w.text.chars().take_while(|c| c.is_whitespace()).count();
@@ -609,9 +622,16 @@ impl Sonora {
                 _ => letters.push((ch.to_string(), ci)),
             }
         }
-        let widths: Vec<f32> = letters.iter().map(|(l, _)| self.lyric_view.width(window, l, size)).collect();
-        let xs: Vec<f32> = widths.iter().scan(0.0, |x, w| { let at = *x; *x += w; Some(at) }).collect();
-        let total: f32 = widths.iter().sum();
+        // Each letter where it sits in the whole word (kerning included), so
+        // switching between the whole word and its letters moves nothing.
+        let chars: Vec<char> = text.chars().collect();
+        let mut xs: Vec<f32> = Vec::with_capacity(letters.len());
+        for (_, ci) in &letters {
+            let prefix: String = chars[..*ci].iter().collect();
+            xs.push(if prefix.is_empty() { 0.0 } else { self.lyric_view.width(window, &prefix, size) });
+        }
+        let total = self.lyric_view.width(window, text, size);
+        let widths: Vec<f32> = (0..xs.len()).map(|i| xs.get(i + 1).copied().unwrap_or(total) - xs[i]).collect();
         let char_count = text.chars().count();
         // Where char `n` starts, across the letters (`char_count` → the end).
         let mut char_x = vec![total; char_count + 1];
@@ -630,9 +650,7 @@ impl Sonora {
 
         // The wipe's solid edge, as `word` works it out.
         let pre_wiping = pre.filter(|&from| at >= from && at < w.start_ms as f64);
-        let sung = if !active {
-            f32::NEG_INFINITY
-        } else if at >= w.end_ms as f64 {
+        let sung = if at >= w.end_ms as f64 {
             f32::INFINITY
         } else if let Some(from) = pre_wiping {
             let t = ((at - from) / (w.start_ms as f64 - from).max(1.0)).clamp(0.0, 1.0) as f32;
@@ -664,17 +682,7 @@ impl Sonora {
             .enumerate()
             .map(|(li, ((letter, _), (&x, &lw)))| {
                 let text_el = |color: Hsla| div().whitespace_nowrap().text_color(color).child(letter.clone());
-                let (body, rise) = if !active {
-                    let color = match leaving {
-                        Some(since) if at >= w.end_ms as f64 => blend(inks.primary, inks.line, ease((since / 700.0).clamp(0.0, 1.0) as f32)),
-                        _ => inks.line,
-                    };
-                    let rise = match leaving {
-                        Some(since) if at >= w.start_ms as f64 => -3.0 * (1.0 - ease((since / 1000.0).clamp(0.0, 1.0) as f32)),
-                        _ => 0.0,
-                    };
-                    (div().child(text_el(color)), rise)
-                } else {
+                let (body, rise) = {
                     let reached = reached_at(x);
                     let rise = if at >= reached { -3.0 * ease(((at - reached) / LIFT_MS).clamp(0.0, 1.0) as f32) } else { 0.0 };
                     let local = sung - x;
@@ -701,12 +709,15 @@ impl Sonora {
                     };
                     (body, rise)
                 };
-                super::glide::glide(body.id(("letter", li)).flex_none(), rise).into_any_element()
+                super::glide::glide(body.id(("letter", li)).flex_none().w(px(lw)), rise).into_any_element()
             })
             .collect();
         div().id(("word", index)).flex().flex_none().whitespace_nowrap().children(children).into_any_element()
     }
 }
+
+/// How long a letter takes to rise once the wipe reaches it.
+const LETTER_LIFT_MS: f64 = 800.0;
 
 /// When `next` starts wiping early (am-lyrics' pre-wipe): it must follow
 /// `current` within 180 ms; the feather then comes in over 64 ms + 9 ms per
