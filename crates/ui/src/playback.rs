@@ -30,7 +30,7 @@ struct Resolved {
     song: Option<Track>,
 }
 
-fn resolve(yt: &YouTube, db: &Database, module: Option<(ModuleEntry, ModuleTrack)>, track: &Track) -> Result<Resolved> {
+fn resolve(yt: &YouTube, db: &Database, modules: &[ModuleEntry], module: Option<(ModuleEntry, ModuleTrack)>, track: &Track) -> Result<Resolved> {
     if let Some(path) = &track.local_path {
         let ext = std::path::Path::new(path).extension().and_then(|e| e.to_str()).unwrap_or("").to_lowercase();
         return Ok(Resolved {
@@ -42,8 +42,15 @@ fn resolve(yt: &YouTube, db: &Database, module: Option<(ModuleEntry, ModuleTrack
         });
     }
     if let Some((entry, mt)) = module {
+        return resolve_module(entry, &mt);
+    }
+    resolve_youtube(yt, db, modules, track)
+}
+
+fn resolve_module(entry: ModuleEntry, mt: &ModuleTrack) -> Result<Resolved> {
+    {
         let m = providers::modules::Module::connect(entry)?;
-        let s = m.stream(&mt)?;
+        let s = m.stream(mt)?;
         if let Some(err) = s.error {
             bail!(err);
         }
@@ -62,7 +69,7 @@ fn resolve(yt: &YouTube, db: &Database, module: Option<(ModuleEntry, ModuleTrack
                 Media::Segments { urls, durations }
             }
         };
-        return Ok(Resolved {
+        Ok(Resolved {
             media,
             loudness_db: None,
             duration: mt.duration_sec.map(f64::from),
@@ -75,8 +82,11 @@ fn resolve(yt: &YouTube, db: &Database, module: Option<(ModuleEntry, ModuleTrack
                 ..Default::default()
             },
             song: None,
-        });
+        })
     }
+}
+
+fn resolve_youtube(yt: &YouTube, db: &Database, modules: &[ModuleEntry], track: &Track) -> Result<Resolved> {
     if track.video_id.starts_with("spotify:") {
         bail!("Still finding this song on YouTube Music");
     }
@@ -94,7 +104,23 @@ fn resolve(yt: &YouTube, db: &Database, module: Option<(ModuleEntry, ModuleTrack
     }
     let song = song_for_video(yt, db, track);
     let playing = song.as_ref().unwrap_or(track);
-    let s = yt.resolve_stream(&playing.video_id)?;
+    let s = match yt.resolve_stream(&playing.video_id) {
+        Ok(s) => s,
+        Err(e) if e.downcast_ref::<providers::youtube::player::Unplayable>().is_some_and(|u| u.age_gated) => {
+            match module_stand_in(modules, playing) {
+                Some((entry, mt)) => {
+                    let mut r = resolve_module(entry, &mt)?;
+                    r.song = song;
+                    return Ok(r);
+                }
+                None => bail!(
+                    "YouTube age-restricts this song and only plays it in its own web player, which Sonora can't use{}",
+                    if modules.is_empty() { "" } else { ", and none of your modules has it" }
+                ),
+            }
+        }
+        Err(e) => return Err(e),
+    };
     let duration = s.duration_sec.or(playing.duration_sec.map(f64::from));
     Ok(Resolved {
         song,
@@ -112,6 +138,31 @@ fn resolve(yt: &YouTube, db: &Database, module: Option<(ModuleEntry, ModuleTrack
             loudness_db: s.loudness_db,
         },
     })
+}
+
+/// The song from one of the user's modules, for a track YouTube age-gates
+/// (it serves those only to its own signed-in web player, with an anti-bot
+/// token Sonora can't make). Same title, artist and length within 2 s.
+fn module_stand_in(modules: &[ModuleEntry], track: &Track) -> Option<(ModuleEntry, ModuleTrack)> {
+    let title = providers::youtube::song_title_key(&track.title);
+    let artist = track.artists.first().map(|a| providers::youtube::fold_title(&a.name)).unwrap_or_default();
+    for entry in modules {
+        let Ok(m) = providers::modules::Module::connect(entry.clone()) else { continue };
+        let Ok(found) = m.search(&format!("{} {}", track.title, track.artist_line())) else { continue };
+        let same = |mt: &ModuleTrack| {
+            providers::youtube::song_title_key(&mt.title) == title
+                && providers::youtube::fold_title(&mt.artist).contains(&artist)
+                && match (mt.duration_sec, track.duration_sec) {
+                    (Some(a), Some(b)) => a.abs_diff(b) <= 2,
+                    _ => false,
+                }
+        };
+        if let Some(mt) = found.into_iter().find(same) {
+            log::info!("{} is age-restricted; playing it from a module", track.video_id);
+            return Some((entry.clone(), mt));
+        }
+    }
+    None
 }
 
 /// The song to play for a music video, so lyrics timed to the song line up.
@@ -191,9 +242,9 @@ impl Sonora {
             self.player.error = Some("This song isn't available".into());
             return;
         }
-        let (yt, db, module) = (self.yt.clone(), self.db.clone(), self.module_for(&entry.track));
+        let (yt, db, module, modules) = (self.yt.clone(), self.db.clone(), self.module_for(&entry.track), self.modules.clone());
         let track = entry.track.clone();
-        self.bg(cx, move || resolve(&yt, &db, module, &track), move |this, res, cx| {
+        self.bg(cx, move || resolve(&yt, &db, &modules, module, &track), move |this, res, cx| {
             if this.load_seq != seq {
                 return;
             }
@@ -272,9 +323,9 @@ impl Sonora {
             return;
         }
         self.prepared_next = Some(entry.entry_id.clone());
-        let (yt, db, module) = (self.yt.clone(), self.db.clone(), self.module_for(&entry.track));
+        let (yt, db, module, modules) = (self.yt.clone(), self.db.clone(), self.module_for(&entry.track), self.modules.clone());
         let track = entry.track.clone();
-        self.bg(cx, move || resolve(&yt, &db, module, &track), move |this, res, cx| {
+        self.bg(cx, move || resolve(&yt, &db, &modules, module, &track), move |this, res, cx| {
             if this.prepared_next.as_deref() != Some(entry.entry_id.as_str()) {
                 return;
             }
@@ -303,6 +354,9 @@ impl Sonora {
     fn on_track_started(&mut self, cx: &mut Context<Self>) {
         let Some(entry) = self.player.current().cloned() else { return };
         let track = entry.track;
+        if track.local_path.is_some() {
+            self.find_local_cover(&track, cx);
+        }
         if !track.video_id.starts_with("spotify:") {
             let _ = self.db.add_history(&track);
         }
@@ -741,9 +795,9 @@ impl Sonora {
     /// Stats for a track the engine advanced to by itself (the prepared one).
     fn refresh_stats(&mut self, cx: &mut Context<Self>) {
         let Some(entry) = self.player.current().cloned() else { return };
-        let (yt, db, module) = (self.yt.clone(), self.db.clone(), self.module_for(&entry.track));
+        let (yt, db, module, modules) = (self.yt.clone(), self.db.clone(), self.module_for(&entry.track), self.modules.clone());
         let id = entry.entry_id.clone();
-        self.bg(cx, move || resolve(&yt, &db, module, &entry.track).map(|r| (r.stats, r.duration)), move |this, res, _| {
+        self.bg(cx, move || resolve(&yt, &db, &modules, module, &entry.track).map(|r| (r.stats, r.duration)), move |this, res, _| {
             if this.player.current().map(|e| e.entry_id == id).unwrap_or(false) {
                 if let Ok((mut stats, duration)) = res {
                     if let Some(info) = &this.snapshot.info {
@@ -920,6 +974,34 @@ impl Sonora {
     }
 
     /// Sends the card when what it shows changed (track, play state, seek, options); clears it when paused.
+    /// Looks up a local file's album cover online once, for Discord.
+    fn find_local_cover(&mut self, track: &Track, cx: &mut Context<Self>) {
+        let album = track.album.as_ref().map(|a| a.name.clone());
+        let key = cover_key(&track.artist_line(), album.as_deref(), &track.title);
+        if self.local_covers.contains_key(&key) {
+            return;
+        }
+        self.local_covers.insert(key.clone(), None);
+        let (artist, title) = (track.artists.first().map(|a| a.name.clone()).unwrap_or_default(), track.title.clone());
+        let yt = self.yt.clone();
+        self.bg(
+            cx,
+            move || {
+                youtube_cover(&yt, &artist, &title)
+                    .or_else(|| album.as_deref().and_then(|a| youtube_album_cover(&yt, &artist, a)))
+                    .or_else(|| providers::apple::album_cover(&artist, album.as_deref(), &title).ok().flatten())
+            },
+            move |this, url, _| {
+                log::info!("Discord cover for a local file: {}", if url.is_some() { "found online" } else { "none found" });
+                if url.is_some() {
+                    this.local_covers.insert(key, url);
+                    this.presence_sent = None;
+                    this.publish_presence();
+                }
+            },
+        );
+    }
+
     fn publish_presence(&mut self) {
         if self.presence.is_none() {
             return;
@@ -964,7 +1046,12 @@ impl Sonora {
                     title: np.title.clone(),
                     artist: np.artist.clone(),
                     album: np.album.clone(),
-                    artwork_url: np.artwork_url.as_deref().map(providers::youtube::artwork::highest),
+                    // Discord shows only web images: a local file's cover is
+                    // the one found online for its tags, if any.
+                    artwork_url: match np.artwork_url.as_deref() {
+                        Some(u) if u.starts_with("http") => Some(providers::youtube::artwork::highest(u)),
+                        _ => self.local_covers.get(&cover_key(&np.artist, np.album.as_deref(), &np.title)).cloned().flatten(),
+                    },
                     position_ms: (self.position() * 1000.0) as i64,
                     duration_ms: (self.duration() * 1000.0) as i64,
                     playback_rate: self.settings.playback.speed,
@@ -1034,4 +1121,46 @@ mod scrobble_artist_tests {
         assert_eq!(main_artist(&track(&["Travis Scott feat. Drake"])), "Travis Scott");
         assert_eq!(main_artist(&track(&["Платина - Topic"])), "Платина");
     }
+}
+
+fn cover_key(artist: &str, album: Option<&str>, title: &str) -> String {
+    format!("{artist}|{}|{title}", album.unwrap_or(""))
+}
+
+/// The cover of the album `album` by `artist` on YouTube Music, for a song
+/// whose own title YouTube writes differently ("Та самая.." / "Та самая").
+fn youtube_album_cover(yt: &YouTube, artist: &str, album: &str) -> Option<String> {
+    let found = yt.search(&format!("{album} {artist}"), Some(providers::youtube::SearchFilter::Albums)).ok()?;
+    let (want_album, want_artist) = (providers::youtube::song_title_key(album), providers::youtube::fold_title(artist));
+    found
+        .albums
+        .iter()
+        .find(|a| {
+            providers::youtube::song_title_key(&a.title) == want_album
+                && (a.artists.iter().any(|x| {
+                    let x = providers::youtube::fold_title(&x.name);
+                    !x.is_empty() && (want_artist.contains(&x) || x.contains(&want_artist))
+                }) || providers::youtube::fold_title(&a.subtitle).contains(&want_artist))
+        })
+        .and_then(|a| a.thumbnail.as_deref())
+        .map(providers::youtube::artwork::highest)
+}
+
+/// The cover YouTube Music shows for the song `title` by `artist`: the same
+/// title and a shared artist (look-alike letters folded).
+fn youtube_cover(yt: &YouTube, artist: &str, title: &str) -> Option<String> {
+    let found = yt.search(&format!("{title} {artist}"), Some(providers::youtube::SearchFilter::Songs)).ok()?;
+    let (want_title, want_artist) = (providers::youtube::song_title_key(title), providers::youtube::fold_title(artist));
+    found
+        .songs
+        .iter()
+        .find(|s| {
+            providers::youtube::song_title_key(&s.title) == want_title
+                && s.artists.iter().any(|a| {
+                    let a = providers::youtube::fold_title(&a.name);
+                    !a.is_empty() && (want_artist.contains(&a) || a.contains(&want_artist))
+                })
+        })
+        .and_then(|s| s.thumbnail.as_deref())
+        .map(providers::youtube::artwork::highest)
 }

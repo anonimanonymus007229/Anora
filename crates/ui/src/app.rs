@@ -156,6 +156,10 @@ pub struct Sonora {
     pub nerd_stats_open: bool,
     /// The first-run guide's step, while it is open.
     pub onboarding: Option<usize>,
+    /// The page whose list search is open; another page shows it closed.
+    pub list_search_for: Option<Route>,
+    /// Counts openings, so each one plays the widening again.
+    pub list_search_opened: u64,
     /// Private session: nothing goes to Last.fm, ListenBrainz or Discord
     /// until it is turned off. Never saved, so a restart ends it.
     pub private_session: bool,
@@ -181,6 +185,9 @@ pub struct Sonora {
     pub display_scale: f32,
     pub presence: Option<discord_rpc::Presence>,
     pub presence_sent: Option<String>,
+    /// Covers for local files on Discord, which shows only web images: the
+    /// album's cover found online from the file's tags, by "artist|album|title".
+    pub local_covers: HashMap<String, Option<String>>,
     pub lyrics: HashMap<String, LyricsState>,
     pub stats: Option<StreamStats>,
     pub load_seq: u64,
@@ -289,8 +296,17 @@ impl Sonora {
             ("language", "Language, e.g. en"),
             ("region", "Region, e.g. US"),
             ("sleep_custom", "Minutes (5–240)"),
+            ("list_search", "Search songs"),
         ] {
             let input = cx.new(|cx| InputState::new(window, cx).placeholder(placeholder));
+            if key == "list_search" {
+                // The list filters as you type.
+                subs.push(cx.subscribe_in(&input, window, |_, _, ev: &InputEvent, _, cx| {
+                    if matches!(ev, InputEvent::Change) {
+                        cx.notify();
+                    }
+                }));
+            }
             fields.insert(key, input);
         }
         let _ = &mut subs;
@@ -322,6 +338,8 @@ impl Sonora {
             full_screen: None,
             nerd_stats_open: false,
             onboarding: None,
+            list_search_for: None,
+            list_search_opened: 0,
             private_session: false,
             search_input,
             suggestions: None,
@@ -339,6 +357,7 @@ impl Sonora {
             display_scale: 1.0,
             presence: None,
             presence_sent: None,
+            local_covers: HashMap::new(),
             lyrics: HashMap::new(),
             stats: None,
             load_seq: 0,
@@ -410,6 +429,27 @@ impl Sonora {
                         break;
                     }
                 }
+            })
+            .detach();
+        }
+        // `SONORA_DEV_ROUTE=local` opens Local music; with
+        // `SONORA_DEV_LIST_SEARCH=<words>` its search opens a second later and
+        // the words are typed a second after that (for screenshots).
+        if std::env::var("SONORA_DEV_ROUTE").as_deref() == Ok("local") {
+            let words = std::env::var("SONORA_DEV_LIST_SEARCH").ok();
+            cx.spawn_in(window, async move |this, cx| {
+                cx.background_executor().timer(std::time::Duration::from_secs(3)).await;
+                let _ = this.update(cx, |this, cx| this.navigate(Route::Library { section: LibrarySection::Local }, cx));
+                let Some(words) = words else { return };
+                cx.background_executor().timer(std::time::Duration::from_secs(1)).await;
+                let _ = this.update_in(cx, |this, window, cx| this.open_list_search(window, cx));
+                cx.background_executor().timer(std::time::Duration::from_secs(1)).await;
+                let _ = this.update_in(cx, |this, window, cx| {
+                    if let Some(f) = this.fields.get("list_search") {
+                        f.update(cx, |s, cx| s.set_value(words, window, cx));
+                    }
+                    cx.notify();
+                });
             })
             .detach();
         }
@@ -862,6 +902,53 @@ impl Sonora {
 
     pub fn field_value(&self, key: &str, cx: &App) -> String {
         self.fields.get(key).map(|f| f.read(cx).value().trim().to_string()).unwrap_or_default()
+    }
+
+    /// The open list search's words, folded, for the page on screen.
+    pub fn list_query(&self, cx: &App) -> Option<String> {
+        if self.list_search_for.as_ref() != Some(self.route()) {
+            return None;
+        }
+        let q = providers::youtube::fold_title(&self.field_value("list_search", cx));
+        (!q.is_empty()).then_some(q)
+    }
+
+    /// `tracks` narrowed to those with every word of the list search in their
+    /// title, artists or album.
+    pub fn filter_by_query(&self, tracks: &Rc<Vec<Track>>, cx: &App) -> Rc<Vec<Track>> {
+        let Some(q) = self.list_query(cx) else { return tracks.clone() };
+        let words: Vec<&str> = q.split_whitespace().collect();
+        Rc::new(
+            tracks
+                .iter()
+                .filter(|t| {
+                    let hay = providers::youtube::fold_title(&format!(
+                        "{} {} {}",
+                        t.title,
+                        t.artist_line(),
+                        t.album.as_ref().map(|a| a.name.as_str()).unwrap_or("")
+                    ));
+                    words.iter().all(|w| hay.contains(w))
+                })
+                .cloned()
+                .collect(),
+        )
+    }
+
+    pub fn open_list_search(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.list_search_for = Some(self.route().clone());
+        self.list_search_opened += 1;
+        self.clear_field("list_search", window, cx);
+        if let Some(f) = self.fields.get("list_search") {
+            f.update(cx, |s, cx| s.focus(window, cx));
+        }
+        cx.notify();
+    }
+
+    pub fn close_list_search(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.list_search_for = None;
+        self.clear_field("list_search", window, cx);
+        cx.notify();
     }
 
     pub fn clear_field(&self, key: &str, window: &mut Window, cx: &mut Context<Self>) {

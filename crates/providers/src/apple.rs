@@ -153,6 +153,40 @@ fn catalog_art(artist_id: &str) -> Option<AppleArtistArt> {
     parse_catalog_artist(&body)
 }
 
+/// The cover of `album` by `artist` in Apple's catalogue (else the cover of
+/// the song `title`), 600 px, for a file whose tags name it. Only a result
+/// whose artist and album (or title) agree with the tags counts.
+pub fn album_cover(artist: &str, album: Option<&str>, title: &str) -> Result<Option<String>> {
+    let artist_key = normalized(artist);
+    if artist_key.is_empty() {
+        return Ok(None);
+    }
+    let searches: Vec<(&str, String, &str, &str)> = [
+        album.filter(|a| !a.trim().is_empty()).map(|a| ("album", format!("{artist} {a}"), "collectionName", a)),
+        Some(("song", format!("{artist} {title}"), "trackName", title)),
+    ]
+    .into_iter()
+    .flatten()
+    .collect();
+    for (entity, term, field, want) in searches {
+        let mut search = url::Url::parse("https://itunes.apple.com/search")?;
+        search.query_pairs_mut().append_pair("term", &term).append_pair("entity", entity).append_pair("media", "music").append_pair("limit", "10");
+        let found = http::get_json(search.as_str(), &[])?;
+        let want = normalized(want);
+        let hit = found.get("results").and_then(Value::as_array).and_then(|r| {
+            r.iter().find(|r| {
+                let artist_ok = r.get("artistName").and_then(Value::as_str).map(normalized).is_some_and(|a| a.contains(&artist_key) || artist_key.contains(&a));
+                let name_ok = r.get(field).and_then(Value::as_str).map(normalized).is_some_and(|n| n == want || n.starts_with(&want));
+                artist_ok && name_ok
+            })
+        });
+        if let Some(url) = hit.and_then(|h| h.get("artworkUrl100")).and_then(Value::as_str) {
+            return Ok(Some(url.replace("100x100bb", "600x600bb")));
+        }
+    }
+    Ok(None)
+}
+
 /// Apple's header art for the artist named `name`, or None when Apple has
 /// no artist by exactly that name (or nothing to show for them).
 pub fn artist_art(name: &str) -> Result<Option<AppleArtistArt>> {

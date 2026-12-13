@@ -115,6 +115,67 @@ pub fn pill_button(
         .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| on_click(this, window, cx)))
 }
 
+/// A list's search: a round button the pill buttons' height that widens into
+/// a field (the search page's pill, smaller) and back.
+pub fn list_search(app: &Sonora, cx: &mut Context<Sonora>) -> AnyElement {
+    let p = app.palette;
+    let open = app.list_search_for.as_ref() == Some(app.route());
+    if !open {
+        return div()
+            .id("list-search-open")
+            .flex()
+            .items_center()
+            .justify_center()
+            .size(px(28.0))
+            .rounded(px(1000.0))
+            .bg(p.shelf_bg)
+            .cursor_pointer()
+            .hover(|s| s.opacity(0.85))
+            .child(svg_icon("search", 13.0, p.key))
+            .on_click(cx.listener(|this, _: &ClickEvent, window, cx| this.open_list_search(window, cx)))
+            .into_any_element();
+    }
+    let Some(field) = app.fields.get("list_search") else { return div().into_any_element() };
+    // 2 px of room all round, so the clip that keeps the "×" inside while
+    // the field widens doesn't cut its focus ring.
+    const ROOM: f32 = 2.0;
+    const CLOSED: f32 = 28.0 + 2.0 * ROOM;
+    const OPEN: f32 = 240.0 + 2.0 * ROOM;
+    div()
+        .flex()
+        .items_center()
+        .m(px(-ROOM))
+        .p(px(ROOM))
+        .h(px(28.0 + 2.0 * ROOM))
+        .w(px(OPEN))
+        .overflow_hidden()
+        .child(
+            div().flex_1().min_w_0().child(
+                gpui_kit::component::input::Input::new(field)
+                    .prefix(svg_icon("search", 13.0, p.secondary))
+                    .suffix(
+                        div()
+                            .id("list-search-close")
+                            .cursor_pointer()
+                            .hover(|s| s.opacity(0.7))
+                            .child(svg_icon("x", 12.0, p.secondary))
+                            .on_click(cx.listener(|this, _: &ClickEvent, window, cx| this.close_list_search(window, cx))),
+                    )
+                    .h(px(28.0))
+                    .rounded(px(1000.0))
+                    .ty(ty::BODY)
+                    .border_color(p.search_border)
+                    .bg(p.page_bg),
+            ),
+        )
+        .with_animation(
+            SharedString::from(format!("list-search-{}", app.list_search_opened)),
+            Animation::new(crate::motion::ms(260)).with_easing(crate::motion::ease_out_panel()),
+            move |el, t| el.w(px(CLOSED + (OPEN - CLOSED) * t)).opacity(0.4 + 0.6 * t),
+        )
+        .into_any_element()
+}
+
 /// A switch styled like the web's toggles, using gpui-component's Switch.
 pub fn switch(id: impl Into<ElementId>, on: bool, app: &Sonora, set: impl Fn(&mut Sonora, bool, &mut Context<Sonora>) + 'static, cx: &mut Context<Sonora>) -> AnyElement {
     gpui_kit::component::switch::Switch::new(id)

@@ -82,6 +82,9 @@ impl Sonora {
         let art_el = artwork(self, header.thumbnail.as_deref(), 270.0, size::R_ART_LARGE, false, cx);
         let source = Sonora::source(&header.title, kind, Some(id));
         let total: u32 = tracks.iter().filter_map(|t| t.duration_sec).sum();
+        let all = tracks.len();
+        let tracks = self.filter_by_query(&tracks, cx);
+        let no_match = self.list_query(cx).filter(|_| tracks.is_empty());
         let artist_link = header.artists.iter().find_map(|a| a.id.clone());
         let artist_line = if header.artists.is_empty() { header.subtitle.clone() } else { model::join_artists(&header.artists) };
         let (t1, t2, s1) = (tracks.clone(), tracks.clone(), source.clone());
@@ -149,18 +152,18 @@ impl Sonora {
                                     .when_some(library.filter(|_| signed_in), |d, lib| {
                                         let label = if lib.saved { "Remove from Library" } else { "Add to Library" };
                                         d.child(pill_button("library-toggle", Some(if lib.saved { "check" } else { "plus" }), label, false, self, move |a, _, cx| a.toggle_saved(lib.playlist_id.clone(), !lib.saved, cx), cx))
-                                    }),
+                                    })
+                                    .child(list_search(self, cx)),
                             ),
                     ),
             )
             .child(list)
-            .child(
-                div()
-                    .pt(px(14.0))
-                    .ty(ty::CALLOUT)
-                    .text_color(p.secondary)
-                    .child(format!("{} songs, {}", tracks.len(), long_duration(total))),
-            )
+            .when_some(no_match, |d, _| d.child(div().py(px(20.0)).ty(ty::BODY).text_color(p.secondary).child("No songs match your search.")))
+            .child(div().pt(px(14.0)).ty(ty::CALLOUT).text_color(p.secondary).child(if tracks.len() == all {
+                format!("{all} songs, {}", long_duration(total))
+            } else {
+                format!("{} of {all} songs", tracks.len())
+            }))
             .into_any_element()
     }
 
@@ -204,7 +207,9 @@ impl Sonora {
 
     fn tracks_page(&mut self, route: &Route, title: &str, tracks: &[Track], cx: &mut Context<Self>) -> AnyElement {
         let p = self.palette;
-        let tracks = Rc::new(tracks.to_vec());
+        let every = Rc::new(tracks.to_vec());
+        let tracks = self.filter_by_query(&every, cx);
+        let no_match = self.list_query(cx).filter(|_| tracks.is_empty());
         let section = if let Route::Library { section } = route { Some(*section) } else { None };
         let (t1, t2) = (tracks.clone(), tracks.clone());
         let source = Sonora::source(title, if section == Some(LibrarySection::Local) { SourceType::Local } else { SourceType::Library }, None);
@@ -245,18 +250,21 @@ impl Sonora {
                             }),
                     ),
             )
-            .when(!tracks.is_empty(), |d| {
+            .when(!every.is_empty(), |d| {
                 d.child(
                     div()
                         .flex()
+                        .items_center()
                         .gap(px(12.0))
                         .pb(px(16.0))
                         .child(pill_button("play-tracks", Some("play"), "Play", true, self, move |a, _, cx| a.play_list(&t1, 0, s1.clone(), cx), cx))
-                        .child(pill_button("shuffle-tracks", Some("shuffle"), "Shuffle", true, self, move |a, _, cx| a.shuffle_list(&t2, s2.clone(), cx), cx)),
+                        .child(pill_button("shuffle-tracks", Some("shuffle"), "Shuffle", true, self, move |a, _, cx| a.shuffle_list(&t2, s2.clone(), cx), cx))
+                        .child(list_search(self, cx)),
                 )
                 .child(list)
+                .when_some(no_match, |d, _| d.child(div().py(px(20.0)).ty(ty::BODY).text_color(p.secondary).child("No songs match your search.")))
             })
-            .when(tracks.is_empty(), |d| d.children(empty))
+            .when(every.is_empty(), |d| d.children(empty))
             .into_any_element()
     }
 

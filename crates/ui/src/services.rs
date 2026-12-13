@@ -454,16 +454,21 @@ impl Sonora {
                     let db = db.clone();
                     async move {
                         let (playlist, tracks) = spotify_library(client.as_deref())?.playlist(&id)?;
-                        // Each row with its remembered match, if any.
+                        // Each row with the user's own file of it first, else
+                        // its remembered YouTube Music match, if any.
+                        let locals = LocalIndex::new(&db);
                         let rows: Vec<(Track, bool)> = tracks
                             .iter()
-                            .map(|t| match remembered_match(&db, &t.id) {
+                            .map(|t| match locals.find(t) {
+                                Some(local) => (local, true),
+                                None => match remembered_match(&db, &t.id) {
                                 Some(Some(mut found)) => {
                                     found.thumbnail = found.thumbnail.or(t.image.clone());
                                     (found, true)
                                 }
-                                Some(None) => (Track { unavailable: Some(model::Unavailable::Missing), ..t.as_pending_track() }, true),
-                                None => (t.as_pending_track(), false),
+                                    Some(None) => (Track { unavailable: Some(model::Unavailable::Missing), ..t.as_pending_track() }, true),
+                                    None => (t.as_pending_track(), false),
+                                },
                             })
                             .collect();
                         anyhow::Ok((playlist, tracks, rows))
@@ -1015,6 +1020,47 @@ const MATCHES_AT_ONCE: usize = 6;
 const MATCH_FOUND_TTL: i64 = 30 * 24 * 3600;
 const MATCH_MISSING_TTL: i64 = 24 * 3600;
 
+/// The local library, keyed for finding a Spotify song among the user's files.
+struct LocalIndex(Vec<(String, String, u32, Track)>);
+
+impl LocalIndex {
+    fn new(db: &storage::Database) -> Self {
+        let files = db.local_tracks().unwrap_or_default();
+        Self(
+            files
+                .iter()
+                .map(|f| (match_title(&f.title), providers::youtube::fold_title(&f.artist), f.duration_sec, f.to_track()))
+                .collect(),
+        )
+    }
+
+    /// The user's file of `t`: the same title, an artist of the song named in
+    /// the file's artist, and the same length within 3 s when both are known.
+    fn find(&self, t: &providers::spotify::SpotifyTrack) -> Option<Track> {
+        if self.0.is_empty() {
+            return None;
+        }
+        let title = match_title(&t.title);
+        let artists: Vec<String> = t.artists.iter().map(|a| providers::youtube::fold_title(a)).filter(|a| !a.is_empty()).collect();
+        self.0
+            .iter()
+            .find(|(ft, fa, fd, _)| {
+                *ft == title
+                    && artists.iter().any(|a| fa.contains(a.as_str()))
+                    && (*fd == 0 || t.duration_sec == 0 || fd.abs_diff(t.duration_sec) <= 3)
+            })
+            .map(|(_, _, _, track)| track.clone())
+    }
+}
+
+/// A title for matching: Spotify's " - Remastered 2011" and labels like
+/// "(feat. …)" taken off, look-alike letters folded.
+fn match_title(title: &str) -> String {
+    let lower = title.to_lowercase();
+    let cut = lower.find(" - ").filter(|&i| lower[i..].contains("remaster")).unwrap_or(title.len());
+    providers::youtube::song_title_key(&title[..cut])
+}
+
 /// A Spotify song's remembered YouTube Music match: `Some(None)` when it was
 /// looked up and not found, `None` when it was never looked up.
 fn remembered_match(db: &storage::Database, spotify_id: &str) -> Option<Option<Track>> {
@@ -1049,4 +1095,42 @@ pub fn spotify_library(client: Option<&str>) -> Result<Box<dyn providers::spotif
         return Ok(Box::new(WebLibrary::new(Box::new(|op, vars| auth::spotify_web::gql(op, vars)))));
     }
     Err(anyhow!("Sign in to Spotify to import your playlists: pair the Sonora browser extension in Settings › Account, or sign in there with a client ID."))
+}
+
+#[cfg(test)]
+mod local_match_tests {
+    use super::{LocalIndex, match_title};
+    use model::Track;
+
+    fn file(title: &str, artist: &str, secs: u32) -> (String, String, u32, Track) {
+        let t = Track {
+            video_id: format!("local:{title}"),
+            title: title.into(),
+            artists: vec![model::ArtistRef { name: artist.into(), id: None }],
+            album: None,
+            duration_sec: Some(secs),
+            explicit: false,
+            thumbnail: None,
+            index: None,
+            plays: None,
+            unavailable: None,
+            local_path: Some(format!("C:/m/{title}.flac")),
+        };
+        (match_title(title), providers::youtube::fold_title(artist), secs, t)
+    }
+
+    fn song(title: &str, artists: &[&str], secs: u32) -> providers::spotify::SpotifyTrack {
+        providers::spotify::SpotifyTrack { id: "x".into(), title: title.into(), artists: artists.iter().map(|a| a.to_string()).collect(), album: None, duration_sec: secs, explicit: false, image: None }
+    }
+
+    #[test]
+    fn finds_the_users_file() {
+        let index = LocalIndex(vec![file("Бетховен", "Платина, Scally Milano", 156), file("Creep", "Radiohead", 238)]);
+        assert!(index.find(&song("Бетховен", &["Платина", "Scally Milano"], 157)).is_some());
+        assert!(index.find(&song("Creep - Remastered 2008", &["Radiohead"], 239)).is_some());
+        // Another artist's song of that name, or another cut of it, is not the file.
+        assert!(index.find(&song("Creep", &["Rain Paris"], 238)).is_none());
+        assert!(index.find(&song("Creep", &["Radiohead"], 290)).is_none());
+        assert!(index.find(&song("Creep (Acoustic)", &["Radiohead"], 238)).is_none());
+    }
 }
