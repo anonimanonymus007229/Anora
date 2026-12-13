@@ -134,8 +134,27 @@ impl YouTube {
     }
 
     /// POSTs to `youtubei/v1/<endpoint>` as WEB_REMIX.
-    pub fn call(&self, endpoint: &str, mut body: Value) -> Result<Value> {
+    pub fn call(&self, endpoint: &str, body: Value) -> Result<Value> {
+        self.call_as(endpoint, body, true)
+    }
+
+    /// As [`Self::call`], but never as the signed-in account (no cookies, no
+    /// visitor id tied to it). Searches go this way: signed in, YouTube
+    /// Music leaves songs out of the results for some accounts (SZA's
+    /// "Snooze", "Starboy"…) that it lists to everyone else.
+    pub fn call_anonymous(&self, endpoint: &str, body: Value) -> Result<Value> {
+        self.call_as(endpoint, body, false)
+    }
+
+    fn call_as(&self, endpoint: &str, mut body: Value, signed_in: bool) -> Result<Value> {
+        let signed_in = signed_in && self.credentials.read().is_some();
+        let anonymous = !signed_in && self.credentials.read().is_some();
         body["context"] = self.context();
+        if anonymous {
+            if let Some(c) = body["context"]["client"].as_object_mut() {
+                c.remove("visitorData");
+            }
+        }
         let url = format!("{MUSIC_ORIGIN}/youtubei/v1/{endpoint}?prettyPrint=false");
         let mut headers: Vec<(String, String)> = vec![
             ("Origin".into(), MUSIC_ORIGIN.into()),
@@ -143,15 +162,19 @@ impl YouTube {
             ("X-YouTube-Client-Name".into(), "67".into()),
             ("X-YouTube-Client-Version".into(), WEB_REMIX_VERSION.into()),
         ];
-        if let Some(v) = self.visitor_data.read().as_ref() {
-            headers.push(("X-Goog-Visitor-Id".into(), v.clone()));
+        if !anonymous {
+            if let Some(v) = self.visitor_data.read().as_ref() {
+                headers.push(("X-Goog-Visitor-Id".into(), v.clone()));
+            }
         }
-        if let Some(c) = self.credentials.read().as_ref() {
-            headers.extend(c.headers());
+        if signed_in {
+            if let Some(c) = self.credentials.read().as_ref() {
+                headers.extend(c.headers());
+            }
         }
         let refs: Vec<(&str, &str)> = headers.iter().map(|(k, v)| (k.as_str(), v.as_str())).collect();
         let resp = http::post_json(&url, &refs, &body).with_context(|| format!("youtubei {endpoint}"))?;
-        if let Some(v) = parse::at(&resp, "/responseContext/visitorData").as_str() {
+        if let Some(v) = parse::at(&resp, "/responseContext/visitorData").as_str().filter(|_| !anonymous) {
             let mut slot = self.visitor_data.write();
             if slot.is_none() {
                 *slot = Some(v.to_string());
@@ -327,11 +350,11 @@ impl YouTube {
         if let Some(f) = filter {
             body["params"] = json!(f.params());
         }
-        Ok(parse::search(&self.call("search", body)?))
+        Ok(parse::search(&self.call_anonymous("search", body)?))
     }
 
     pub fn suggestions(&self, input: &str) -> Result<Suggestions> {
-        Ok(parse::suggestions(&self.call("music/get_search_suggestions", json!({ "input": input }))?))
+        Ok(parse::suggestions(&self.call_anonymous("music/get_search_suggestions", json!({ "input": input }))?))
     }
 
     /// A song's radio (YouTube Music's RDAMVM mix).

@@ -430,6 +430,13 @@ pub fn match_on_youtube(yt: &YouTube, t: &SpotifyTrack) -> Result<Option<Track>>
     if wider.trim() != queries[0].trim() {
         queries.push(wider);
     }
+    // Last, the bare title ("Starboy", not "Starboy (feat. Daft Punk)") with
+    // the main artist: YouTube Music's search does best with few words.
+    let bare = matcher::parse_title(&t.title, first_artist).core;
+    let plain = format!("{bare} {first_artist}");
+    if !bare.is_empty() && queries.iter().all(|q| q.trim().to_lowercase() != plain.trim()) {
+        queries.push(plain);
+    }
     let mut last_err = None;
     let mut answered = false;
     for query in queries {

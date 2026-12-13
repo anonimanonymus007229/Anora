@@ -72,7 +72,13 @@ pub fn parse_title(raw: &str, artist: &str) -> TitleParts {
     let mut core = normalize(raw);
     let mut versions = BTreeSet::new();
     let mut take_version = |segment: &str| {
-        for w in words(segment) {
+        let ws = words(segment);
+        // "Original Mix", "Original Version", "Album Version": the plain cut.
+        let plain = ["original", "album", "mix", "version"];
+        if ws.iter().any(|w| w == "original" || w == "album") && ws.iter().all(|w| plain.contains(&w.as_str())) {
+            return;
+        }
+        for w in ws {
             if VERSION_WORDS.contains(&w.as_str()) {
                 versions.insert(if w == "remastered" { "remaster".into() } else if w == "rmx" { "remix".into() } else { w });
             }
@@ -264,6 +270,15 @@ mod tests {
 
     fn c(title: &str, artist: &str, d: Option<u32>) -> Candidate {
         Candidate { title: title.into(), artist: artist.into(), album: None, duration_sec: d, explicit: None }
+    }
+
+    #[test]
+    fn original_mix_is_the_plain_cut() {
+        let t = |title: &str, d: u32| Candidate { title: title.into(), artist: "Delinquent".into(), album: None, duration_sec: Some(d), explicit: None };
+        assert!(score(&t("My Destiny", 225), &t("My Destiny - Original Mix", 224)).is_some());
+        assert!(score(&t("My Destiny", 225), &t("My Destiny (Album Version)", 224)).is_some());
+        assert!(score(&t("My Destiny", 225), &t("My Destiny - Club Mix", 224)).is_none());
+        assert!(score(&t("My Destiny", 225), &t("My Destiny (Radio Edit)", 224)).is_none());
     }
 
     #[test]
