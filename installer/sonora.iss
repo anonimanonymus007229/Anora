@@ -4,7 +4,7 @@
 ; Output: target\installer\Sonora-Setup-<version>.exe
 
 #define AppName "Sonora"
-#define AppVersion "1.0.8"
+#define AppVersion "1.0.9"
 #define AppExe "sonora.exe"
 #define Root ".."
 
@@ -57,3 +57,11 @@ Name: "{autodesktop}\{#AppName}"; Filename: "{app}\{#AppExe}"; Tasks: desktopico
 
 [Run]
 Filename: "{app}\{#AppExe}"; Description: "{cm:LaunchProgram,{#AppName}}"; Flags: nowait postinstall skipifsilent
+; Sonora's own updater runs this silently with /RELAUNCH=1: start it again.
+Filename: "{app}\{#AppExe}"; Flags: nowait runasoriginaluser; Check: RelaunchAfterUpdate
+
+[Code]
+function RelaunchAfterUpdate: Boolean;
+begin
+  Result := WizardSilent and (ExpandConstant('{param:relaunch|0}') = '1');
+end;

@@ -1509,6 +1509,10 @@ pub struct Window {
     modifiers: Modifiers,
     capslock: Capslock,
     scale_factor: f32,
+    /// Sonora: the app's own zoom (Ctrl +/−), as in a browser: content is
+    /// laid out in a viewport `zoom` times smaller and drawn `zoom` times
+    /// larger, so the layout is the same at every size.
+    zoom: f32,
     pub(crate) bounds_observers: SingleSubscriberSet<AnyObserver>,
     appearance: WindowAppearance,
     pub(crate) appearance_observers: SingleSubscriberSet<AnyObserver>,
@@ -2726,6 +2730,7 @@ impl Window {
             modifiers,
             capslock,
             scale_factor,
+            zoom: 1.0,
             bounds_observers: SingleSubscriberSet::new(),
             appearance,
             appearance_observers: SingleSubscriberSet::new(),
@@ -3409,16 +3414,8 @@ impl Window {
     /// the platform window, then notifies observers. Normally called automatically
     /// by the platform's resize callback, but exposed publicly for test infrastructure.
     pub fn bounds_changed(&mut self, cx: &mut App) {
-        let scale_factor = self.platform_window.scale_factor();
-        if self.scale_factor != scale_factor {
-            self.scale_factor = scale_factor;
-            if let Some(layout_engine) = self.layout_engine.as_mut() {
-                layout_engine.clear_layout_cache();
-            }
-        }
-        self.viewport_size = self.platform_window.content_size();
+        self.apply_zoomed_metrics();
         cx.sync_window_update_display(self);
-        self.mouse_position = self.platform_window.mouse_position();
 
         self.refresh();
 
@@ -3773,6 +3770,97 @@ impl Window {
     /// be rendered as two pixels on screen.
     pub fn scale_factor(&self) -> f32 {
         self.scale_factor
+    }
+
+    /// Sonora: the app's zoom (1.0 = 100 %).
+    pub fn zoom(&self) -> f32 {
+        self.zoom
+    }
+
+    /// Sonora: zooms the whole window like a browser does. Layout happens in
+    /// a viewport `zoom` times smaller and everything is drawn `zoom` times
+    /// larger (text and images rasterised at the new size, so still sharp);
+    /// pointer positions are mapped back, so hit-testing and title-bar
+    /// dragging are unchanged.
+    pub fn set_zoom(&mut self, zoom: f32) {
+        let zoom = zoom.clamp(0.25, 4.0);
+        if (self.zoom - zoom).abs() < 0.0001 {
+            return;
+        }
+        self.zoom = zoom;
+        self.apply_zoomed_metrics();
+        self.refresh();
+    }
+
+    fn apply_zoomed_metrics(&mut self) {
+        let scale_factor = self.platform_window.scale_factor() * self.zoom;
+        if self.scale_factor != scale_factor {
+            self.scale_factor = scale_factor;
+            if let Some(layout_engine) = self.layout_engine.as_mut() {
+                layout_engine.clear_layout_cache();
+            }
+        }
+        let inv = 1.0 / self.zoom;
+        let content = self.platform_window.content_size();
+        self.viewport_size = size(content.width * inv, content.height * inv);
+        self.mouse_position = zoom_point(self.platform_window.mouse_position(), inv);
+    }
+
+    /// Sonora: platform (unzoomed) coordinates of incoming input mapped into
+    /// the zoomed layout's coordinates.
+    fn unzoom_input(&self, event: PlatformInput) -> PlatformInput {
+        if self.zoom == 1.0 {
+            return event;
+        }
+        let k = 1.0 / self.zoom;
+        let p = |pos: Point<Pixels>| zoom_point(pos, k);
+        match event {
+            PlatformInput::MouseDown(mut e) => {
+                e.position = p(e.position);
+                PlatformInput::MouseDown(e)
+            }
+            PlatformInput::MouseUp(mut e) => {
+                e.position = p(e.position);
+                PlatformInput::MouseUp(e)
+            }
+            PlatformInput::MousePressure(mut e) => {
+                e.position = p(e.position);
+                PlatformInput::MousePressure(e)
+            }
+            PlatformInput::MouseMove(mut e) => {
+                e.position = p(e.position);
+                PlatformInput::MouseMove(e)
+            }
+            PlatformInput::MouseExited(mut e) => {
+                e.position = p(e.position);
+                PlatformInput::MouseExited(e)
+            }
+            PlatformInput::Scroll(mut e) => {
+                e.position = p(e.position);
+                if let crate::ScrollDelta::Pixels(d) = e.delta {
+                    e.delta = crate::ScrollDelta::Pixels(zoom_point(d, k));
+                }
+                PlatformInput::Scroll(e)
+            }
+            PlatformInput::Pinch(mut e) => {
+                e.position = p(e.position);
+                PlatformInput::Pinch(e)
+            }
+            PlatformInput::Touch(mut e) => {
+                e.position = p(e.position);
+                PlatformInput::Touch(e)
+            }
+            PlatformInput::FileDrop(FileDropEvent::Entered { position, paths }) => {
+                PlatformInput::FileDrop(FileDropEvent::Entered { position: p(position), paths })
+            }
+            PlatformInput::FileDrop(FileDropEvent::Pending { position }) => {
+                PlatformInput::FileDrop(FileDropEvent::Pending { position: p(position) })
+            }
+            PlatformInput::FileDrop(FileDropEvent::Submit { position }) => {
+                PlatformInput::FileDrop(FileDropEvent::Submit { position: p(position) })
+            }
+            other => other,
+        }
     }
 
     /// Overrides the display scale factor for tests.
@@ -6614,6 +6702,7 @@ impl Window {
         #[cfg(feature = "profiler")]
         self.window_profiler.begin_input(event.kind_name());
         let update_count_before = self.invalidator.update_count();
+        let event = self.unzoom_input(event);
         // Track input modality for focus-visible styling and hover suppression.
         // Hover is suppressed during keyboard modality so that keyboard navigation
         // doesn't show hover highlights on the item under the mouse cursor.
@@ -7697,7 +7786,7 @@ impl Window {
         self.on_next_frame(|window, cx| {
             if let Some(mut input_handler) = window.platform_window.take_input_handler() {
                 if let Some(bounds) = input_handler.selected_bounds(window, cx) {
-                    window.platform_window.update_ime_position(bounds);
+                    window.platform_window.update_ime_position(zoom_bounds(bounds, window.zoom));
                 }
                 window.platform_window.set_input_handler(input_handler);
             }
@@ -12307,4 +12396,14 @@ mod inspector_tests {
         })
         .expect("closed inspector has no bookkeeping and no style overrides");
     }
+}
+
+/// Sonora: a point scaled by the app's zoom (or its inverse).
+pub(crate) fn zoom_point(p: Point<Pixels>, k: f32) -> Point<Pixels> {
+    point(p.x * k, p.y * k)
+}
+
+/// Sonora: bounds scaled by the app's zoom (or its inverse).
+pub(crate) fn zoom_bounds(b: Bounds<Pixels>, k: f32) -> Bounds<Pixels> {
+    Bounds::new(zoom_point(b.origin, k), size(b.size.width * k, b.size.height * k))
 }

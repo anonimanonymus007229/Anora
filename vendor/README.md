@@ -38,3 +38,10 @@ A `WindowControlArea::Drag` gives way to anything clickable under the pointer
 buttons and inputs: `Frame::no_drag_hitboxes`, replayed for cached views like
 cursor styles. Without it, the title bar's drag strip swallowed clicks on
 everything drawn in the top 32px.
+
+And a browser-style window zoom (`Window::set_zoom` / `zoom`, used by
+Ctrl +/−/0): the scale factor becomes the display's times the zoom, the
+layout viewport shrinks by the zoom, and incoming pointer positions (and
+IME bounds going out) are mapped between the two, so the layout, hit-testing
+and the title bar's drag strip stay right at every size and text is
+rasterised sharp at the new size.

@@ -30,21 +30,32 @@ struct Resolved {
     song: Option<Track>,
 }
 
-fn resolve(yt: &YouTube, db: &Database, modules: &[ModuleEntry], module: Option<(ModuleEntry, ModuleTrack)>, track: &Track) -> Result<Resolved> {
+fn resolve(yt: &YouTube, db: &Database, modules: &[ModuleEntry], module: Option<(ModuleEntry, ModuleTrack)>, track: &Track, local_everywhere: bool) -> Result<Resolved> {
     if let Some(path) = &track.local_path {
-        let ext = std::path::Path::new(path).extension().and_then(|e| e.to_str()).unwrap_or("").to_lowercase();
-        return Ok(Resolved {
-            media: Media::File(path.into()),
-            loudness_db: None,
-            duration: track.duration_sec.map(f64::from),
-            stats: StreamStats { codec: Some(ext), source: "Local file".into(), ..Default::default() },
-            song: None,
-        });
+        return Ok(local_file(path, track.duration_sec));
+    }
+    // "Play my local files everywhere": the user's own file of this song.
+    if local_everywhere && module.is_none() {
+        if let Some(path) = crate::services::LocalIndex::new(db).find_track(track).and_then(|f| f.local_path) {
+            log::info!("{} plays from your file of it", track.video_id);
+            return Ok(local_file(&path, track.duration_sec));
+        }
     }
     if let Some((entry, mt)) = module {
         return resolve_module(entry, &mt);
     }
     resolve_youtube(yt, db, modules, track)
+}
+
+fn local_file(path: &str, duration_sec: Option<u32>) -> Resolved {
+    let ext = std::path::Path::new(path).extension().and_then(|e| e.to_str()).unwrap_or("").to_lowercase();
+    Resolved {
+        media: Media::File(path.into()),
+        loudness_db: None,
+        duration: duration_sec.map(f64::from),
+        stats: StreamStats { codec: Some(ext), source: "Local file".into(), ..Default::default() },
+        song: None,
+    }
 }
 
 fn resolve_module(entry: ModuleEntry, mt: &ModuleTrack) -> Result<Resolved> {
@@ -243,8 +254,9 @@ impl Sonora {
             return;
         }
         let (yt, db, module, modules) = (self.yt.clone(), self.db.clone(), self.module_for(&entry.track), self.modules.clone());
+        let everywhere = self.settings.library.local_everywhere;
         let track = entry.track.clone();
-        self.bg(cx, move || resolve(&yt, &db, &modules, module, &track), move |this, res, cx| {
+        self.bg(cx, move || resolve(&yt, &db, &modules, module, &track, everywhere), move |this, res, cx| {
             if this.load_seq != seq {
                 return;
             }
@@ -324,8 +336,9 @@ impl Sonora {
         }
         self.prepared_next = Some(entry.entry_id.clone());
         let (yt, db, module, modules) = (self.yt.clone(), self.db.clone(), self.module_for(&entry.track), self.modules.clone());
+        let everywhere = self.settings.library.local_everywhere;
         let track = entry.track.clone();
-        self.bg(cx, move || resolve(&yt, &db, &modules, module, &track), move |this, res, cx| {
+        self.bg(cx, move || resolve(&yt, &db, &modules, module, &track, everywhere), move |this, res, cx| {
             if this.prepared_next.as_deref() != Some(entry.entry_id.as_str()) {
                 return;
             }
@@ -796,8 +809,9 @@ impl Sonora {
     fn refresh_stats(&mut self, cx: &mut Context<Self>) {
         let Some(entry) = self.player.current().cloned() else { return };
         let (yt, db, module, modules) = (self.yt.clone(), self.db.clone(), self.module_for(&entry.track), self.modules.clone());
+        let everywhere = self.settings.library.local_everywhere;
         let id = entry.entry_id.clone();
-        self.bg(cx, move || resolve(&yt, &db, &modules, module, &entry.track).map(|r| (r.stats, r.duration)), move |this, res, _| {
+        self.bg(cx, move || resolve(&yt, &db, &modules, module, &entry.track, everywhere).map(|r| (r.stats, r.duration)), move |this, res, _| {
             if this.player.current().map(|e| e.entry_id == id).unwrap_or(false) {
                 if let Ok((mut stats, duration)) = res {
                     if let Some(info) = &this.snapshot.info {

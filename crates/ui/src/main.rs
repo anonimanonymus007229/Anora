@@ -13,6 +13,7 @@ mod playback;
 mod services;
 mod showcase;
 mod theme;
+mod updater;
 mod views;
 
 use gpui_kit::*;

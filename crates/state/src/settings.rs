@@ -480,11 +480,14 @@ pub struct LibrarySettings {
     /// Spotify playlists play the user's own file of a song, when there is
     /// one, before matching it on YouTube Music.
     pub spotify_local_first: bool,
+    /// Any YouTube song played anywhere (Home, search, albums, radio) plays
+    /// from the user's own file of it, when there is one.
+    pub local_everywhere: bool,
 }
 
 impl Default for LibrarySettings {
     fn default() -> Self {
-        Self { folders: Vec::new(), scan_on_start: false, spotify_local_first: true }
+        Self { folders: Vec::new(), scan_on_start: false, spotify_local_first: true, local_everywhere: false }
     }
 }
 
@@ -496,6 +499,30 @@ pub struct AppearanceSettings {
     /// Tint album and playlist pages with the artwork's colour.
     pub page_tint: bool,
     pub reduce_motion: bool,
+    /// The window's zoom in percent (Ctrl +/−/0); 0 in older files means 100.
+    pub zoom_percent: u32,
+}
+
+/// Browser zoom steps, in percent.
+pub const ZOOM_STEPS: [u32; 11] = [50, 67, 75, 80, 90, 100, 110, 125, 150, 175, 200];
+
+impl AppearanceSettings {
+    pub fn zoom(&self) -> f32 {
+        match self.zoom_percent {
+            0 => 1.0,
+            p => p.clamp(ZOOM_STEPS[0], ZOOM_STEPS[ZOOM_STEPS.len() - 1]) as f32 / 100.0,
+        }
+    }
+
+    /// The next zoom step up (`dir` > 0) or down from the current one.
+    pub fn zoom_step(&self, dir: i32) -> u32 {
+        let now = (self.zoom() * 100.0).round() as u32;
+        if dir > 0 {
+            ZOOM_STEPS.iter().copied().find(|&s| s > now).unwrap_or(ZOOM_STEPS[ZOOM_STEPS.len() - 1])
+        } else {
+            ZOOM_STEPS.iter().rev().copied().find(|&s| s < now).unwrap_or(ZOOM_STEPS[0])
+        }
+    }
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
@@ -534,6 +561,20 @@ mod tests {
         assert!(old.library.scan_on_start);
         let off: Settings = serde_json::from_str(r#"{"library":{"spotify_local_first":false}}"#).unwrap();
         assert!(!off.library.spotify_local_first);
+    }
+
+    #[test]
+    fn zoom_steps() {
+        let mut a = AppearanceSettings::default();
+        assert_eq!(a.zoom(), 1.0);
+        assert_eq!(a.zoom_step(1), 110);
+        assert_eq!(a.zoom_step(-1), 90);
+        a.zoom_percent = 200;
+        assert_eq!(a.zoom_step(1), 200);
+        a.zoom_percent = 50;
+        assert_eq!(a.zoom_step(-1), 50);
+        a.zoom_percent = 67;
+        assert_eq!(a.zoom_step(1), 75);
     }
 
     #[test]

@@ -1031,10 +1031,10 @@ const MATCH_FOUND_TTL: i64 = 30 * 24 * 3600;
 const MATCH_MISSING_TTL: i64 = 24 * 3600;
 
 /// The local library, keyed for finding a Spotify song among the user's files.
-struct LocalIndex(Vec<(String, String, u32, Track)>);
+pub(crate) struct LocalIndex(Vec<(String, String, u32, Track)>);
 
 impl LocalIndex {
-    fn new(db: &storage::Database) -> Self {
+    pub(crate) fn new(db: &storage::Database) -> Self {
         let files = db.local_tracks().unwrap_or_default();
         Self(
             files
@@ -1047,17 +1047,27 @@ impl LocalIndex {
     /// The user's file of `t`: the same title, an artist of the song named in
     /// the file's artist, and the same length within 3 s when both are known.
     fn find(&self, t: &providers::spotify::SpotifyTrack) -> Option<Track> {
+        self.find_by(&t.title, &t.artists, t.duration_sec)
+    }
+
+    /// The user's file of a YouTube song.
+    pub(crate) fn find_track(&self, t: &Track) -> Option<Track> {
+        let artists: Vec<String> = t.artists.iter().map(|a| a.name.clone()).collect();
+        self.find_by(&t.title, &artists, t.duration_sec.unwrap_or(0))
+    }
+
+    fn find_by(&self, title: &str, artists: &[String], duration_sec: u32) -> Option<Track> {
         if self.0.is_empty() {
             return None;
         }
-        let title = match_title(&t.title);
-        let artists: Vec<String> = t.artists.iter().map(|a| providers::youtube::fold_title(a)).filter(|a| !a.is_empty()).collect();
+        let title = match_title(title);
+        let artists: Vec<String> = artists.iter().map(|a| providers::youtube::fold_title(a)).filter(|a| !a.is_empty()).collect();
         self.0
             .iter()
             .find(|(ft, fa, fd, _)| {
                 *ft == title
                     && artists.iter().any(|a| fa.contains(a.as_str()))
-                    && (*fd == 0 || t.duration_sec == 0 || fd.abs_diff(t.duration_sec) <= 3)
+                    && (*fd == 0 || duration_sec == 0 || fd.abs_diff(duration_sec) <= 3)
             })
             .map(|(_, _, _, track)| track.clone())
     }
@@ -1075,8 +1085,13 @@ fn match_title(title: &str) -> String {
 /// looked up and not found, `None` when it was never looked up.
 fn remembered_match(db: &storage::Database, spotify_id: &str) -> Option<Option<Track>> {
     let v = db.cache_get(&format!("spotify-match2:{spotify_id}"))?;
-    if v == "missing" {
+    // "miss" since 1.0.9. Older "missing" entries are asked again: many were
+    // empty answers to a burst of searches, not songs YouTube lacks.
+    if v == "miss" {
         return Some(None);
+    }
+    if v == "missing" {
+        return None;
     }
     serde_json::from_str::<Track>(&v).ok().map(Some)
 }
@@ -1085,7 +1100,7 @@ fn remember_match(db: &storage::Database, spotify_id: &str, found: Option<&Track
     let key = format!("spotify-match2:{spotify_id}");
     let stored = match found {
         Some(t) => serde_json::to_string(t).ok().map(|v| (v, MATCH_FOUND_TTL)),
-        None => Some(("missing".to_string(), MATCH_MISSING_TTL)),
+        None => Some(("miss".to_string(), MATCH_MISSING_TTL)),
     };
     if let Some((v, ttl)) = stored {
         let _ = db.cache_put(&key, &v, ttl);

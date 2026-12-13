@@ -114,6 +114,58 @@ pub fn parse_title(raw: &str, artist: &str) -> TitleParts {
     TitleParts { core: core_words.join(" "), versions }
 }
 
+/// The title's words with its brackets and " - " parts kept, less version,
+/// noise and featuring words: "Adderall (Corvette Corvette) - Remix" and
+/// "Adderall Corvette Corvette - Remix" agree here though their cores
+/// ("adderall" / "adderall corvette corvette") don't.
+fn full_core(raw: &str) -> String {
+    let mut s = normalize(raw);
+    // A bracket that only credits a featured artist goes.
+    loop {
+        let Some(open) = s.find(['(', '[']) else { break };
+        let Some(len) = s[open..].find([')', ']']) else { break };
+        let inner = s[open + 1..open + len].trim_start().to_string();
+        let feat = ["feat", "ft.", "ft ", "featuring", "with "].iter().any(|f| inner.starts_with(f));
+        let keep = if feat { " ".to_string() } else { format!(" {inner} ") };
+        s.replace_range(open..=open + len, &keep);
+    }
+    for feat in [" feat.", " feat ", " ft.", " ft ", " featuring "] {
+        if let Some(i) = s.find(feat) {
+            s.truncate(i);
+        }
+    }
+    words(&s).into_iter().filter(|w| !VERSION_WORDS.contains(&w.as_str()) && !NOISE_WORDS.contains(&w.as_str())).collect::<Vec<_>>().join(" ")
+}
+
+/// At most one letter added, dropped or changed ("thurr" / "thurrr").
+fn one_letter_apart(a: &str, b: &str) -> bool {
+    let (a, b): (Vec<char>, Vec<char>) = (a.chars().collect(), b.chars().collect());
+    if a.len().abs_diff(b.len()) > 1 {
+        return false;
+    }
+    let (mut i, mut j, mut edits) = (0, 0, 0);
+    while i < a.len() && j < b.len() {
+        if a[i] == b[j] {
+            i += 1;
+            j += 1;
+            continue;
+        }
+        edits += 1;
+        if edits > 1 {
+            return false;
+        }
+        match a.len().cmp(&b.len()) {
+            std::cmp::Ordering::Greater => i += 1,
+            std::cmp::Ordering::Less => j += 1,
+            std::cmp::Ordering::Equal => {
+                i += 1;
+                j += 1;
+            }
+        }
+    }
+    edits + (a.len() - i) + (b.len() - j) <= 1
+}
+
 pub fn artist_names(value: &str) -> Vec<String> {
     let lowered = normalize(value);
     let mut s = lowered.as_str().to_string();
@@ -152,8 +204,17 @@ pub fn score(c: &Candidate, t: &Target) -> Option<i32> {
         // "Artist - Title" uploads name the wanted artist, not the uploader.
         got = parse_title(&c.title, &t.artist);
     }
-    if want.core.is_empty() || want.core != got.core || want.versions != got.versions {
+    if want.core.is_empty() || want.versions != got.versions {
         return None;
+    }
+    if want.core != got.core && full_core(&t.title) != full_core(&c.title) {
+        // A one-letter spelling difference in a longer title, only for the
+        // same artist at the same length.
+        let tight = matches!((t.duration_sec, c.duration_sec), (Some(a), Some(b)) if a.abs_diff(b) <= DURATION_TIGHT_SEC);
+        let spelled = want.core.chars().count() >= 8 && one_letter_apart(&want.core, &got.core);
+        if !(spelled && tight && artist_score(&t.artist, &c.artist).is_some_and(|s| s > 0)) {
+            return None;
+        }
     }
     let mut value = BASE;
     value += artist_score(&t.artist, &c.artist).unwrap_or(CREDITS_DISAGREE);
@@ -203,6 +264,19 @@ mod tests {
 
     fn c(title: &str, artist: &str, d: Option<u32>) -> Candidate {
         Candidate { title: title.into(), artist: artist.into(), album: None, duration_sec: d, explicit: None }
+    }
+
+    #[test]
+    fn spelling_and_brackets() {
+        let t = |title: &str, artist: &str, d: u32| Candidate { title: title.into(), artist: artist.into(), album: None, duration_sec: Some(d), explicit: None };
+        assert!(score(&t("Adderall (Corvette Corvette) - Remix", "Popp Hunna & Lil Uzi Vert", 177), &t("Adderall Corvette Corvette - Remix", "Popp Hunna, Lil Uzi Vert", 176)).is_some());
+        assert!(score(&t("Sunflower (Spider-Man: Into the Spider-Verse)", "Post Malone & Swae Lee", 159), &t("Sunflower - Spider-Man: Into the Spider-Verse", "Post Malone, Swae Lee", 157)).is_some());
+        assert!(score(&t("Hurrr Nor Thurrr", "Drake & Sexyy Red", 189), &t("Hurrr Nor Thurr (feat. Sexyy Red)", "Drake, Sexyy Red", 188)).is_some());
+        // Spelling slack needs the same artist and length; versions still must agree.
+        assert!(score(&t("Hurrr Nor Thurrr", "Someone Else", 189), &t("Hurrr Nor Thurr", "Drake", 188)).is_none());
+        assert!(score(&t("Hurrr Nor Thurrr", "Drake", 230), &t("Hurrr Nor Thurr", "Drake", 188)).is_none());
+        assert!(score(&t("Adderall (Corvette Corvette)", "Popp Hunna", 177), &t("Adderall Corvette Corvette - Remix", "Popp Hunna", 176)).is_none());
+        assert!(score(&t("Creep", "Radiohead", 238), &t("Creek", "Radiohead", 238)).is_none());
     }
 
     #[test]

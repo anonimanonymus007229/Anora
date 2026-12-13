@@ -96,7 +96,7 @@ Sonora started as a native port of the [BitChord](https://bitchord.in) web app a
 
 ### Install
 
-Get `Sonora-Setup-1.0.8.exe` from the [latest release](https://github.com/skidium/Sonora/releases/latest) and run it. It installs for your user only, so it doesn't ask for admin rights. It adds Sonora to the Start menu, and you remove it from **Settings → Apps** like anything else.
+Get `Sonora-Setup-1.0.9.exe` from the [latest release](https://github.com/skidium/Sonora/releases/latest) and run it. It installs for your user only, so it doesn't ask for admin rights. It adds Sonora to the Start menu, and you remove it from **Settings → Apps** like anything else.
 
 If you used BitChord's desktop build before, Sonora moves its settings, library and sign-ins over the first time it starts.
 
@@ -139,7 +139,7 @@ cargo build --release -p sonora
 iscc installer\sonora.iss
 ```
 
-You get `target\installer\Sonora-Setup-1.0.8.exe`.
+You get `target\installer\Sonora-Setup-1.0.9.exe`.
 
 ---
 

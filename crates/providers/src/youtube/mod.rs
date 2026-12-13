@@ -304,8 +304,22 @@ impl YouTube {
         Ok(page)
     }
 
+    /// An artist. The landing page lists only five songs, so its linked "Top
+    /// songs" playlist fills the list out to 20, as the web and phone do; if
+    /// that fails, the five stand.
     pub fn artist(&self, id: &str) -> Result<ArtistPage> {
-        Ok(parse::artist(id, &self.browse(id, None)?))
+        const TOP_SONGS: usize = 20;
+        let mut page = parse::artist(id, &self.browse(id, None)?);
+        let list = page.top_songs_see_all.as_ref().map(|l| l.browse_id.clone()).filter(|b| b.starts_with("VL"));
+        if let Some(list) = list.filter(|_| page.top_songs.len() < TOP_SONGS) {
+            // The playlist's first page is enough (it holds 100).
+            match self.browse(&list, None).map(|v| parse::playlist(&list, &v).0) {
+                Ok(pl) if pl.tracks.len() > page.top_songs.len() => page.top_songs = pl.tracks.into_iter().take(TOP_SONGS).collect(),
+                Ok(_) => {}
+                Err(e) => log::info!("artist {id}: top songs list not loaded: {e:#}"),
+            }
+        }
+        Ok(page)
     }
 
     pub fn search(&self, query: &str, filter: Option<SearchFilter>) -> Result<SearchResults> {

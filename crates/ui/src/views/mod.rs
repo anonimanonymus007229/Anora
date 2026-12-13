@@ -17,6 +17,7 @@ pub mod shelf;
 pub mod lyrics;
 pub mod transport;
 pub mod widgets;
+pub mod update;
 
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
@@ -105,6 +106,7 @@ impl Render for Sonora {
             .when(self.nerd_stats_open, |d| d.child(self.render_nerd_stats(cx)))
             .when(self.suggestions.is_some(), |d| d.child(self.render_suggestions(window, cx)))
             .when_some(self.onboarding, |d, step| d.child(self.render_onboarding(step, cx)))
+            .children(self.render_update(cx))
             // The frameless window's drag strip and controls, over everything (web `--z-web-chrome`).
             .child(self.render_title_bar(window))
     }
@@ -323,6 +325,10 @@ impl Sonora {
             ("left", false, false, true) | ("[", true, false, false) => self.go_back(cx),
             ("right", false, false, true) | ("]", true, false, false) => self.go_forward(cx),
             (",", true, false, false) => self.navigate(Route::Settings, cx),
+            // Ctrl + (with or without Shift, main row or keypad), Ctrl −, Ctrl 0.
+            ("=" | "+", true, _, false) => self.zoom(1, window, cx),
+            ("-" | "_", true, _, false) => self.zoom(-1, window, cx),
+            ("0", true, false, false) => self.zoom(0, window, cx),
             ("escape", _, _, _) => {
                 if self.suggestions.is_some() {
                     self.suggestions = None;

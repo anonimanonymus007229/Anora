@@ -208,6 +208,10 @@ pub struct Sonora {
     pub module_tracks: HashMap<String, (ModuleEntry, ModuleTrack)>,
     pub devices: Vec<String>,
     pub toasts: Vec<(bool, String)>,
+    /// A newer release, offered bottom left.
+    pub update: Option<UpdateOffer>,
+    /// The version "Later" was chosen for, not offered again this run.
+    pub update_dismissed: Option<String>,
     pub last_presence_publish: u64,
     pub dialog: Option<crate::views::dialogs::DialogRequest>,
     pub lyric_view: crate::views::lyrics::LyricView,
@@ -266,6 +270,9 @@ impl Sonora {
         let dir = storage::data_dir();
         let store = SettingsStore::new(&dir);
         let settings = store.load();
+        // SONORA_DEV_ZOOM=1.5: a zoom for screenshots, not saved.
+        let dev_zoom = std::env::var("SONORA_DEV_ZOOM").ok().and_then(|z| z.parse::<f32>().ok());
+        window.set_zoom(dev_zoom.unwrap_or(settings.appearance.zoom()));
         let db = Arc::new(Database::open(&dir.join("library.db")).unwrap_or_else(|e| {
             log::error!("library database: {e:#}; using a temporary one");
             Database::in_memory().expect("in-memory database")
@@ -374,6 +381,8 @@ impl Sonora {
             module_tracks: HashMap::new(),
             devices: audio::output_devices(),
             toasts: Vec::new(),
+            update: None,
+            update_dismissed: None,
             last_presence_publish: 0,
             dialog: None,
             lyric_view: Default::default(),
@@ -494,6 +503,7 @@ impl Sonora {
         }
         app.ensure_page(cx);
         app.start_ticker(cx);
+        app.start_update_checks(cx);
         window.focus(&app.focus, cx);
         app
     }
@@ -539,6 +549,15 @@ impl Sonora {
 
     // ---- toasts --------------------------------------------------------------------
 
+    /// Ctrl +/−/0: `dir` 1 zooms in a step, -1 out, 0 back to 100 %.
+    pub fn zoom(&mut self, dir: i32, window: &mut Window, cx: &mut Context<Self>) {
+        let percent = if dir == 0 { 100 } else { self.settings.appearance.zoom_step(dir) };
+        self.update_settings(cx, |s| s.appearance.zoom_percent = percent);
+        window.set_zoom(percent as f32 / 100.0);
+        self.toast(format!("Zoom {percent} %"));
+        cx.notify();
+    }
+
     pub fn toast(&mut self, text: impl Into<String>) {
         self.toasts.push((false, text.into()));
     }
@@ -552,6 +571,132 @@ impl Sonora {
             let note = if error { Notification::error(text) } else { Notification::info(text) };
             window.push_notification(note, cx);
         }
+    }
+
+    // ---- updates ----------------------------------------------------------------------
+
+    /// Looks for a newer release a little after start and every six hours.
+    fn start_update_checks(&self, cx: &mut Context<Self>) {
+        // SONORA_DEV_UPDATE=1.2.3: shows the offer for screenshots (it can't install).
+        if let Ok(v) = std::env::var("SONORA_DEV_UPDATE") {
+            self.offer_update_later(v, cx);
+            return;
+        }
+        if !crate::updater::installed() {
+            return;
+        }
+        cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(Duration::from_secs(8)).await;
+            loop {
+                let found = cx.background_executor().spawn(async { crate::updater::check() }).await;
+                let ok = this.update(cx, |this, cx| match found {
+                    Ok(Some(r)) => {
+                        let dismissed = this.update_dismissed.as_deref() == Some(r.version.as_str());
+                        if this.update.is_none() && !dismissed {
+                            log::info!("update {} available", r.version);
+                            this.update = Some(UpdateOffer { release: r, state: UpdateState::Offered });
+                            cx.notify();
+                        }
+                    }
+                    Ok(None) => {}
+                    Err(e) => log::info!("update check: {e:#}"),
+                });
+                if ok.is_err() {
+                    return;
+                }
+                cx.background_executor().timer(Duration::from_secs(6 * 3600)).await;
+            }
+        })
+        .detach();
+    }
+
+    fn offer_update_later(&self, version: String, cx: &mut Context<Self>) {
+        cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(Duration::from_secs(3)).await;
+            let _ = this.update(cx, |this, cx| {
+                let release = crate::updater::Release {
+                    version,
+                    installer_url: String::new(),
+                    installer_name: String::new(),
+                    size: 0,
+                    sha256: None,
+                    page_url: "https://github.com/skidium/Sonora/releases".into(),
+                };
+                this.update = Some(UpdateOffer { release, state: UpdateState::Offered });
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    /// "Later": hidden until Sonora starts again.
+    pub fn dismiss_update(&mut self, cx: &mut Context<Self>) {
+        if let Some(u) = self.update.take() {
+            self.update_dismissed = Some(u.release.version);
+        }
+        cx.notify();
+    }
+
+    /// "Update": download, check, run the installer, quit.
+    pub fn start_update(&mut self, cx: &mut Context<Self>) {
+        let Some(u) = self.update.as_mut() else { return };
+        if matches!(u.state, UpdateState::Downloading(_) | UpdateState::Installing) {
+            return;
+        }
+        if u.release.installer_url.is_empty() {
+            u.state = UpdateState::Failed("This is a preview of the update notice; there's nothing to install.".into());
+            cx.notify();
+            return;
+        }
+        u.state = UpdateState::Downloading(0.0);
+        let release = u.release.clone();
+        let progress = std::sync::Arc::new(std::sync::atomic::AtomicU32::new(0));
+        cx.notify();
+        cx.spawn(async move |this, cx| {
+            let job = {
+                let progress = progress.clone();
+                cx.background_executor().spawn(async move { crate::updater::download(&release, &progress) })
+            };
+            let mut job = std::pin::pin!(job);
+            let result = loop {
+                let tick = cx.background_executor().timer(Duration::from_millis(120));
+                match futures_lite_select(&mut job, tick).await {
+                    Some(r) => break r,
+                    None => {
+                        let f = progress.load(std::sync::atomic::Ordering::Relaxed) as f32 / 1000.0;
+                        let _ = this.update(cx, |this, cx| {
+                            if let Some(u) = this.update.as_mut() {
+                                u.state = UpdateState::Downloading(f);
+                                cx.notify();
+                            }
+                        });
+                    }
+                }
+            };
+            let _ = this.update(cx, |this, cx| {
+                let outcome = result.and_then(|path| crate::updater::install(&path));
+                let Some(u) = this.update.as_mut() else { return };
+                match outcome {
+                    Ok(()) => {
+                        log::info!("installing update {}", u.release.version);
+                        u.state = UpdateState::Installing;
+                        cx.notify();
+                        // The installer closes running copies too; leaving now spares it the wait.
+                        cx.spawn(async move |_, cx| {
+                            cx.background_executor().timer(Duration::from_millis(600)).await;
+                            let _ = cx.update(|cx| cx.quit());
+                        })
+                        .detach();
+                    }
+                    Err(e) => {
+                        log::warn!("update failed: {e:#}");
+                        u.state = UpdateState::Failed(format!("Couldn't update: {e:#}"));
+                        cx.notify();
+                    }
+                }
+            });
+        })
+        .detach();
     }
 
     // ---- background work -------------------------------------------------------------
@@ -1141,4 +1286,33 @@ impl Focusable for Sonora {
 
 pub fn settings_sections() -> [SettingsSection; 12] {
     SettingsSection::ALL
+}
+
+pub struct UpdateOffer {
+    pub release: crate::updater::Release,
+    pub state: UpdateState,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum UpdateState {
+    Offered,
+    /// Downloaded fraction.
+    Downloading(f32),
+    Installing,
+    Failed(String),
+}
+
+/// Whichever finishes first: the job (`Some`) or the timer (`None`).
+async fn futures_lite_select<T>(job: &mut std::pin::Pin<&mut impl std::future::Future<Output = T>>, timer: impl std::future::Future) -> Option<T> {
+    let mut timer = std::pin::pin!(timer);
+    std::future::poll_fn(|cx| {
+        if let std::task::Poll::Ready(v) = job.as_mut().poll(cx) {
+            return std::task::Poll::Ready(Some(v));
+        }
+        if timer.as_mut().poll(cx).is_ready() {
+            return std::task::Poll::Ready(None);
+        }
+        std::task::Poll::Pending
+    })
+    .await
 }

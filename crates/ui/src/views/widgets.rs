@@ -358,7 +358,11 @@ pub fn track_row(app: &mut Sonora, ctx: &RowContext, i: usize, cx: &mut Context<
                 )
                 .child(div().truncate().ty(ty::BODY).text_color(p.secondary).child(match &t.unavailable {
                     Some(model::Unavailable::Matching) if t.local_path.is_none() => "Finding on YouTube Music…".to_string(),
-                    Some(model::Unavailable::Missing) if t.local_path.is_none() => "Not on YouTube Music".to_string(),
+                    // Spotify rows look in the user's files first (when they have any).
+                    Some(model::Unavailable::Missing) if t.local_path.is_none() => {
+                        let lib = &app.settings.library;
+                        if lib.spotify_local_first && !lib.folders.is_empty() { "Not on YouTube Music or in your files" } else { "Not on YouTube Music" }.to_string()
+                    }
                     _ => t.artist_line(),
                 })),
         )

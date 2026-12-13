@@ -431,14 +431,26 @@ pub fn match_on_youtube(yt: &YouTube, t: &SpotifyTrack) -> Result<Option<Track>>
         queries.push(wider);
     }
     let mut last_err = None;
+    let mut answered = false;
     for query in queries {
-        let results = match yt.search(query.trim(), Some(SearchFilter::Songs)) {
-            Ok(r) => r,
-            Err(e) => {
-                last_err = Some(e);
-                continue;
+        // YouTube sometimes answers a burst of searches with no songs at all;
+        // that's not "not on YouTube Music", so it's asked once more.
+        let mut results = None;
+        for attempt in 0..2 {
+            match yt.search(query.trim(), Some(SearchFilter::Songs)) {
+                Ok(r) if !r.songs.is_empty() => {
+                    results = Some(r);
+                    break;
+                }
+                Ok(_) => {}
+                Err(e) => last_err = Some(e),
             }
-        };
+            if attempt == 0 {
+                std::thread::sleep(std::time::Duration::from_millis(700));
+            }
+        }
+        let Some(results) = results else { continue };
+        answered = true;
         let candidates: Vec<Candidate> = results
             .songs
             .iter()
@@ -450,17 +462,25 @@ pub fn match_on_youtube(yt: &YouTube, t: &SpotifyTrack) -> Result<Option<Track>>
                 explicit: Some(s.explicit),
             })
             .collect();
+        // The artist must agree, unless the album and length do: "Vintage" on
+        // Spotify is "Винтаж" on YouTube Music.
+        let same_release = |c: &Candidate| {
+            matches!((&target.album, &c.album), (Some(a), Some(b)) if matcher::normalize(a) == matcher::normalize(b))
+                && matches!((target.duration_sec, c.duration_sec), (Some(a), Some(b)) if a.abs_diff(b) <= 3)
+        };
         let pick = matcher::ranked(&candidates, &target)
             .into_iter()
             .map(|(i, _)| i)
-            .find(|&i| target.artist.trim().is_empty() || matcher::shares_artist(&target.artist, &candidates[i].artist));
+            .find(|&i| target.artist.trim().is_empty() || matcher::shares_artist(&target.artist, &candidates[i].artist) || same_release(&candidates[i]));
         if let Some(i) = pick {
             return Ok(results.songs[i].as_track());
         }
     }
-    match last_err {
-        Some(e) => Err(e),
-        None => Ok(None),
+    // Only searches that returned songs, none of them this one, make a miss.
+    match (answered, last_err) {
+        (true, _) => Ok(None),
+        (false, Some(e)) => Err(e),
+        (false, None) => anyhow::bail!("YouTube Music returned no songs for this search"),
     }
 }
 

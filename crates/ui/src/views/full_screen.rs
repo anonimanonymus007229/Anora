@@ -599,7 +599,7 @@ impl Sonora {
                     }))
                     // It sits over the window's drag strip and blocks it (and so
                     // the player under it): the pull's moves and release start here.
-                    .on_mouse_move(cx.listener(|this, ev: &MouseMoveEvent, _, cx| this.pull_to(f32::from(ev.position.y), cx)))
+                    .on_mouse_move(cx.listener(|this, ev: &MouseMoveEvent, _, cx| this.pull_move(ev, cx)))
                     .on_mouse_up(MouseButton::Left, cx.listener(|this, _: &MouseUpEvent, _, cx| this.end_pull(cx)))
                     .occlude(),
             ))
@@ -708,14 +708,39 @@ impl Sonora {
             .occlude()
             // A pull from the top 128px (or anywhere on the grabber) minimises it.
             .on_mouse_down(MouseButton::Left, cx.listener(|this, ev: &MouseDownEvent, _, _| {
-                if this.fs.closing.is_none() && f32::from(ev.position.y) <= 128.0 {
+                // Not in the window's title-bar strip: a press there moves the
+                // window, and Windows keeps the release to itself.
+                let y = f32::from(ev.position.y);
+                if this.fs.closing.is_none() && y > super::title_bar::DRAG_HEIGHT && y <= 128.0 {
                     this.start_pull(f32::from(ev.position.y), false);
                 }
             }))
-            .on_mouse_move(cx.listener(|this, ev: &MouseMoveEvent, _, cx| this.pull_to(f32::from(ev.position.y), cx)))
+            .on_mouse_move(cx.listener(|this, ev: &MouseMoveEvent, _, cx| this.pull_move(ev, cx)))
             .on_mouse_up(MouseButton::Left, cx.listener(|this, _: &MouseUpEvent, _, cx| this.end_pull(cx)))
             .child(content)
             .into_any_element()
+    }
+
+    fn pull_move(&mut self, ev: &MouseMoveEvent, cx: &mut Context<Self>) {
+        if self.fs.pull.is_none() {
+            return;
+        }
+        // The button was let go where the player didn't see it (the window
+        // was being moved, or the release landed outside): the pull ends
+        // there and springs back, instead of following the pointer.
+        if ev.pressed_button != Some(MouseButton::Left) {
+            self.cancel_pull(cx);
+            return;
+        }
+        self.pull_to(f32::from(ev.position.y), cx);
+    }
+
+    fn cancel_pull(&mut self, cx: &mut Context<Self>) {
+        let Some(pull) = self.fs.pull.take() else { return };
+        if pull.dy > 0.0 {
+            self.fs.pull_release = Some((Instant::now(), pull.dy));
+        }
+        self.notify_playhead(cx);
     }
 
     fn pull_to(&mut self, y: f32, cx: &mut Context<Self>) {
