@@ -21,8 +21,13 @@ fn agent() -> ureq::Agent {
     ureq::AgentBuilder::new().timeout_connect(Duration::from_secs(10)).timeout_read(Duration::from_secs(20)).build()
 }
 
+/// Worded without the URL: a stream address is long and only means
+/// something to YouTube.
 fn http_err(e: ureq::Error) -> io::Error {
-    io::Error::other(e.to_string())
+    match e {
+        ureq::Error::Status(code, _) => io::Error::other(format!("the server refused the audio (status {code})")),
+        ureq::Error::Transport(t) => io::Error::other(format!("the audio couldn't be fetched ({})", t.kind())),
+    }
 }
 
 /// googlevideo throttles long single reads; 1 MiB windows stream at line rate.

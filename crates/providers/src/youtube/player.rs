@@ -9,7 +9,7 @@
 //! `audio/mp4` renditions are preferred: itag 141 (256 kbps, Premium) when
 //! offered, else 140 (128 kbps).
 
-use anyhow::{Result, bail};
+use anyhow::{Context, Result, bail};
 use serde_json::{Value, json};
 
 use super::{YouTube, parse::at};
@@ -154,12 +154,54 @@ impl YouTube {
         http::post_json("https://www.youtube.com/youtubei/v1/player?prettyPrint=false", &headers, &body)
     }
 
-    /// Walks the clients until one answers with a playable audio URL.
+    /// A fresh anonymous visitor id, from no account (`visitor_id` answers in
+    /// a few hundred bytes).
+    fn new_player_visitor(&self) -> Result<String> {
+        let body = json!({ "context": { "client": { "clientName": "WEB_REMIX", "clientVersion": "1.20250219.01.00", "hl": "en", "gl": "US" } } });
+        let resp = http::post_json("https://music.youtube.com/youtubei/v1/visitor_id?prettyPrint=false", &[("Origin", "https://music.youtube.com")], &body)?;
+        let v = at(&resp, "/responseContext/visitorData").as_str().context("YouTube gave no visitor id")?.to_string();
+        *self.player_visitor.write() = Some(v.clone());
+        Ok(v)
+    }
+
+    /// Drops the stream visitor id, so the next stream asks with a new one.
+    pub fn renew_player_visitor(&self) {
+        *self.player_visitor.write() = None;
+    }
+
+    fn player_visitor(&self) -> Result<String> {
+        if let Some(v) = self.player_visitor.read().clone() {
+            return Ok(v);
+        }
+        self.new_player_visitor()
+    }
+
+    /// A playable audio URL that googlevideo has been seen to serve. A refused
+    /// one (403) is asked for again with a new visitor id, then with the other
+    /// client, before giving up.
     pub fn resolve_stream(&self, video_id: &str) -> Result<ResolvedStream> {
-        let visitor = self.ensure_visitor()?;
+        let mut refused = 0;
+        loop {
+            let skip = refused.min(CLIENTS.len() - 1);
+            let s = self.resolve_with(video_id, &CLIENTS[skip..])?;
+            match served(&s.url) {
+                Some(code) if refused < 2 => {
+                    log::warn!("stream for {video_id} refused ({code}, {}); asking again with a new visitor id", s.client);
+                    refused += 1;
+                    let _ = self.new_player_visitor();
+                }
+                Some(code) => bail!("YouTube refused the audio stream (status {code}); try again in a moment"),
+                None => return Ok(s),
+            }
+        }
+    }
+
+    /// Walks the clients until one answers with a playable audio URL.
+    fn resolve_with(&self, video_id: &str, clients: &[PlayerClient]) -> Result<ResolvedStream> {
+        let visitor = self.player_visitor()?;
         let mut last = String::from("No YouTube client would play this track");
         let mut permanent: Option<(String, bool)> = None;
-        for client in &CLIENTS {
+        for client in clients {
             let resp = match self.player_request(client, video_id, &visitor) {
                 Ok(r) => r,
                 Err(e) => {
@@ -200,6 +242,18 @@ impl YouTube {
             bail!(Unplayable { reason, age_gated });
         }
         bail!(last)
+    }
+}
+
+/// `Some(status)` when googlevideo refuses the stream; `None` when it serves
+/// it, or the check itself failed (the player will find out). The byte asked
+/// for ends where the player's first 1 MiB read does: a refusing session can
+/// still answer for the very first byte.
+fn served(url: &str) -> Option<u16> {
+    const FIRST_READ_END: u64 = (1 << 20) - 1;
+    match http::agent().get(url).set("Range", &format!("bytes={}-{FIRST_READ_END}", FIRST_READ_END - 1023)).call() {
+        Err(ureq::Error::Status(code @ (401 | 403), _)) => Some(code),
+        _ => None,
     }
 }
 

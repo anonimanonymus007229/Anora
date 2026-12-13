@@ -254,7 +254,7 @@ fn decode(deck: &Deck, spec: &TrackSpec, p: &DeckParams) -> Result<()> {
         let mss = MediaSourceStream::new(src, Default::default());
         let probed = symphonia::default::get_probe()
             .format(&hint, mss, &FormatOptions { enable_gapless: true, ..Default::default() }, &MetadataOptions::default())
-            .context("this format isn't supported")?;
+            .context("couldn't read the audio")?;
         let mut format = probed.format;
         let track = format.tracks().iter().find(|t| t.codec_params.codec != CODEC_TYPE_NULL).ok_or_else(|| anyhow!("no audio track"))?.clone();
         let mut decoder = symphonia::default::get_codecs().make(&track.codec_params, &DecoderOptions::default()).context("no decoder for this codec")?;

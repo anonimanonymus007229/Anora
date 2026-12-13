@@ -185,6 +185,9 @@ pub struct Sonora {
     pub stats: Option<StreamStats>,
     pub load_seq: u64,
     pub prepared_next: Option<String>,
+    /// The queue entry already given a second try after YouTube refused its
+    /// stream, so a refusal that sticks moves on instead of looping.
+    pub stream_retried: Option<String>,
     pub accounts: Accounts,
     /// The browser-extension bridge (None when its port was busy).
     pub bridge: Option<auth::bridge::Bridge>,
@@ -340,6 +343,7 @@ impl Sonora {
             stats: None,
             load_seq: 0,
             prepared_next: None,
+            stream_retried: None,
             accounts: Accounts::default(),
             bridge: None,
             bridge_error: None,

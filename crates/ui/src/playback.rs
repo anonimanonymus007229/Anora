@@ -228,6 +228,20 @@ impl Sonora {
     }
 
     fn on_unplayable(&mut self, message: String, cx: &mut Context<Self>) {
+        // YouTube refusing a stream is about this session's visitor id, not
+        // the song: ask once more with a new one before giving up on it.
+        if message.contains("status 403") || message.contains("status 401") {
+            if let Some(entry) = self.player.current().cloned() {
+                if self.stream_retried.as_deref() != Some(entry.entry_id.as_str()) {
+                    log::warn!("stream refused while playing; trying {} again with a new visitor id", entry.track.video_id);
+                    self.stream_retried = Some(entry.entry_id);
+                    self.yt.renew_player_visitor();
+                    let at = self.player.position_sec;
+                    self.load_current(true, at, cx);
+                    return;
+                }
+            }
+        }
         let title = self.player.current().map(|e| e.track.title.clone()).unwrap_or_default();
         self.player.status = PlayerStatus::Error;
         self.player.error = Some(message.clone());

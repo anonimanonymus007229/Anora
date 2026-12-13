@@ -78,6 +78,11 @@ pub struct YouTube {
     hl: RwLock<String>,
     gl: RwLock<String>,
     visitor_data: RwLock<Option<String>>,
+    /// The anonymous visitor id stream requests use. Kept apart from
+    /// `visitor_data`, which a signed-in session takes from the account:
+    /// pairing that with anonymous stream requests can get every stream of
+    /// the session refused (403) until Sonora restarts.
+    pub(crate) player_visitor: RwLock<Option<String>>,
     credentials: RwLock<Option<Credentials>>,
 }
 
@@ -93,6 +98,7 @@ impl YouTube {
             hl: RwLock::new(hl.into()),
             gl: RwLock::new(gl.into()),
             visitor_data: RwLock::new(None),
+            player_visitor: RwLock::new(None),
             credentials: RwLock::new(None),
         }
     }
