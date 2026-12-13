@@ -19,7 +19,12 @@ pub struct Glide {
 
 /// `child`, drawn `dy` pixels lower (or higher) than layout puts it.
 pub fn glide(child: impl IntoElement, dy: f32) -> Glide {
-    Glide { child: child.into_any_element(), offset: point(px(0.0), px(dy)) }
+    glide_xy(child, 0.0, dy)
+}
+
+/// `child`, drawn `dx` pixels right and `dy` lower than layout puts it.
+pub fn glide_xy(child: impl IntoElement, dx: f32, dy: f32) -> Glide {
+    Glide { child: child.into_any_element(), offset: point(px(dx), px(dy)) }
 }
 
 impl Element for Glide {

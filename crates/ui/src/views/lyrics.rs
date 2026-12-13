@@ -709,10 +709,19 @@ impl Sonora {
                     };
                     (body, rise)
                 };
-                super::glide::glide(body.id(("letter", li)).flex_none().w(px(lw)), rise).into_any_element()
+                // Pinned to the word's own origin, then moved to its kerned
+                // place by a fraction of a pixel: layout would round each
+                // letter's box, and the letters would no longer sit where
+                // the whole word's glyphs do.
+                let letter = div().absolute().top_0().left_0().child(body.id(("letter", li)).flex_none());
+                super::glide::glide_xy(letter, x, rise).into_any_element()
             })
             .collect();
-        div().id(("word", index)).flex().flex_none().whitespace_nowrap().children(children).into_any_element()
+        // The whole word, unseen, holds exactly the room the whole word takes
+        // when it's drawn in one piece, so nothing beside it moves when a word
+        // switches between the two; the letters are drawn over it.
+        let room = div().whitespace_nowrap().text_color(transparent_black()).child(text.to_string());
+        div().id(("word", index)).relative().flex_none().child(room).children(children).into_any_element()
     }
 }
 
