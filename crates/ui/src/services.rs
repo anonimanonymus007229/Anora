@@ -442,11 +442,21 @@ impl Sonora {
     /// Loads a Spotify playlist, then finds its songs on YouTube Music, several
     /// at once. Matches are remembered, so a playlist opened before fills in
     /// at once and only new songs are looked up.
+    /// Turns local files in Spotify playlists on or off; open playlists load
+    /// again so the change shows at once.
+    pub fn set_spotify_local_first(&mut self, on: bool, cx: &mut Context<Self>) {
+        self.update_settings(cx, |s| s.library.spotify_local_first = on);
+        self.pages.retain(|_, page| !matches!(page, Page::SpotifyPlaylist { .. }));
+        self.ensure_page(cx);
+        cx.notify();
+    }
+
     pub fn load_spotify_playlist(&mut self, id: String, cx: &mut Context<Self>) {
         let key = crate::app::page_key(&Route::SpotifyPlaylist { id: id.clone() }, &self.scope);
         let client = spotify_client();
         let yt = self.yt.clone();
         let db = self.db.clone();
+        let local_first = self.settings.library.spotify_local_first;
         cx.spawn(async move |this, cx| {
             let loaded = cx
                 .background_executor()
@@ -456,7 +466,7 @@ impl Sonora {
                         let (playlist, tracks) = spotify_library(client.as_deref())?.playlist(&id)?;
                         // Each row with the user's own file of it first, else
                         // its remembered YouTube Music match, if any.
-                        let locals = LocalIndex::new(&db);
+                        let locals = if local_first { LocalIndex::new(&db) } else { LocalIndex(Vec::new()) };
                         let rows: Vec<(Track, bool)> = tracks
                             .iter()
                             .map(|t| match locals.find(t) {

@@ -435,6 +435,13 @@ impl Sonora {
         // `SONORA_DEV_ROUTE=local` opens Local music; with
         // `SONORA_DEV_LIST_SEARCH=<words>` its search opens a second later and
         // the words are typed a second after that (for screenshots).
+        if std::env::var("SONORA_DEV_ROUTE").as_deref() == Ok("library-settings") {
+            cx.spawn(async move |this, cx| {
+                cx.background_executor().timer(std::time::Duration::from_secs(3)).await;
+                let _ = this.update(cx, |this, cx| this.navigate(Route::SettingsPage { section: SettingsSection::Library }, cx));
+            })
+            .detach();
+        }
         if std::env::var("SONORA_DEV_ROUTE").as_deref() == Ok("local") {
             let words = std::env::var("SONORA_DEV_LIST_SEARCH").ok();
             cx.spawn_in(window, async move |this, cx| {

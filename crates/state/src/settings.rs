@@ -471,12 +471,21 @@ impl Default for ContentSettings {
     }
 }
 
-#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct LibrarySettings {
     /// Folders scanned for local music.
     pub folders: Vec<String>,
     pub scan_on_start: bool,
+    /// Spotify playlists play the user's own file of a song, when there is
+    /// one, before matching it on YouTube Music.
+    pub spotify_local_first: bool,
+}
+
+impl Default for LibrarySettings {
+    fn default() -> Self {
+        Self { folders: Vec::new(), scan_on_start: false, spotify_local_first: true }
+    }
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
@@ -517,6 +526,15 @@ pub struct Settings {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn local_first_is_on_for_older_settings() {
+        let old: Settings = serde_json::from_str(r#"{"library":{"folders":["C:/Music"],"scan_on_start":true}}"#).unwrap();
+        assert!(old.library.spotify_local_first);
+        assert!(old.library.scan_on_start);
+        let off: Settings = serde_json::from_str(r#"{"library":{"spotify_local_first":false}}"#).unwrap();
+        assert!(!off.library.spotify_local_first);
+    }
 
     #[test]
     fn old_files_load_with_defaults() {

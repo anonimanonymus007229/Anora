@@ -608,7 +608,13 @@ impl Sonora {
         ));
         rows.push(row(self, "Scan on start", "", switch("scan-start", lib.scan_on_start, self, |a, on, cx| a.update_settings(cx, |s| s.library.scan_on_start = on), cx)));
         rows.push(row(self, "Scan now", &self.scan_status.clone().unwrap_or_default(), pill_button("scan", Some("refresh-cw"), "Scan", false, self, |a, _, cx| a.scan_library(cx), cx).into_any_element()));
-        vec![group(self, "Folders", rows)]
+        let local_first = row(
+            self,
+            "Play my local files",
+            "In Spotify playlists, songs you have as files play from them; the rest are matched on YouTube Music. Off: every song comes from YouTube Music.",
+            switch("spotify-local-first", lib.spotify_local_first, self, |a, on, cx| a.set_spotify_local_first(on, cx), cx),
+        );
+        vec![group(self, "Folders", rows), group(self, "Spotify Playlists", vec![local_first])]
     }
 
     fn settings_downloads(&mut self, cx: &mut Context<Self>) -> Vec<AnyElement> {
