@@ -323,6 +323,34 @@ impl YouTube {
         Ok(parse::radio(&resp))
     }
 
+    /// YouTube Music's kind for `video_id`: `MUSIC_VIDEO_TYPE_ATV` for a song,
+    /// `_OMV` for an official music video, `_UGC` for an upload.
+    pub fn music_video_type(&self, video_id: &str) -> Result<Option<String>> {
+        let next = self.call("next", json!({ "videoId": video_id, "isAudioOnly": true }))?;
+        Ok(watch_type(&next, video_id))
+    }
+
+    /// The album song a music video is a cut of. Lyrics are timed to the song,
+    /// and a video's intro, skits and edits throw them off. `None` when the
+    /// track is a song already, or no song has its title and artist.
+    pub fn song_for_video(&self, track: &Track) -> Result<Option<Track>> {
+        let kind = self.music_video_type(&track.video_id)?;
+        if !matches!(kind.as_deref(), Some("MUSIC_VIDEO_TYPE_OMV" | "MUSIC_VIDEO_TYPE_UGC")) {
+            return Ok(None);
+        }
+        let Some(artist) = track.artists.first().map(|a| a.name.clone()) else { return Ok(None) };
+        let title = song_title_key(&track.title);
+        let results = self.search(&format!("{} {artist}", track.title), Some(SearchFilter::Songs))?;
+        let same_artist = |song: &MusicItem| song.artists.iter().any(|a| fold_title(&a.name) == fold_title(&artist));
+        // Only the same title by the same artist: a remix, live or slowed cut
+        // keeps its words in the title and so never matches.
+        Ok(results
+            .songs
+            .iter()
+            .find(|s| s.kind == ItemKind::Song && s.id != track.video_id && same_artist(s) && song_title_key(&s.title) == title)
+            .and_then(MusicItem::as_track))
+    }
+
     /// The lyrics tab's plain text and source, if the song has one.
     pub fn lyrics(&self, video_id: &str) -> Result<Option<(String, Option<String>)>> {
         let next = self.call("next", json!({ "videoId": video_id, "isAudioOnly": true }))?;
@@ -430,6 +458,17 @@ mod tests {
     use super::*;
 
     #[test]
+    fn song_titles() {
+        assert_eq!(song_title_key("90210 (Official Video)"), song_title_key("90210"));
+        assert_eq!(song_title_key("90210 (feat. Kacy Hill)"), song_title_key("90210"));
+        assert_eq!(song_title_key("Creep [Official Music Video]"), song_title_key("Creep"));
+        assert_eq!(song_title_key("Song ft. Someone"), song_title_key("Song"));
+        assert_ne!(song_title_key("Creep (Acoustic)"), song_title_key("Creep"));
+        assert_ne!(song_title_key("Creep (Remix)"), song_title_key("Creep"));
+        assert_ne!(song_title_key("Creep (Live Video)"), song_title_key("Creep"));
+    }
+
+    #[test]
     fn sapisid_hash_matches_the_known_shape() {
         // sha1("1700000000 abc https://music.youtube.com")
         let h = Credentials::sapisid_hash("abc", MUSIC_ORIGIN, 1_700_000_000);
@@ -446,6 +485,48 @@ mod tests {
 
 /// A title for comparing: trimmed, lower case, and Cyrillic letters that look
 /// like Latin ones read as those.
+/// The `musicVideoType` YouTube Music gives `video_id` in a `next` response.
+fn watch_type(v: &Value, video_id: &str) -> Option<String> {
+    match v {
+        Value::Object(m) => {
+            if m.get("videoId").and_then(Value::as_str) == Some(video_id) {
+                if let Some(t) = v.pointer("/watchEndpointMusicSupportedConfigs/watchEndpointMusicConfig/musicVideoType").and_then(Value::as_str) {
+                    return Some(t.to_string());
+                }
+            }
+            m.values().find_map(|x| watch_type(x, video_id))
+        }
+        Value::Array(a) => a.iter().find_map(|x| watch_type(x, video_id)),
+        _ => None,
+    }
+}
+
+/// A title with what only labels the upload taken off — "(Official Video)",
+/// "[Lyric Video]", "(feat. …)", "ft. …" — then folded, so a video's title and
+/// its song's compare equal.
+pub fn song_title_key(title: &str) -> String {
+    let labels = ["official", "video", "audio", "visualizer", "visualiser", "lyric", "clip"];
+    let mut out = String::new();
+    let mut rest = title;
+    while let Some(open) = rest.find(['(', '[']) {
+        let close = if rest[open..].starts_with('(') { ')' } else { ']' };
+        let Some(len) = rest[open..].find(close) else { break };
+        let inner = rest[open + 1..open + len].to_lowercase();
+        out.push_str(&rest[..open]);
+        // "(Live Video)" or "(Slowed Audio)" names a different cut: kept.
+        let other_cut = ["live", "acoustic", "remix", "slowed", "sped", "reverb", "cover", "version", "edit", "mix", "instrumental", "karaoke"].iter().any(|w| inner.contains(w));
+        let label = inner.starts_with("feat") || inner.starts_with("ft.") || inner.starts_with("with ") || inner.split_whitespace().any(|w| w == "mv") || labels.iter().any(|l| inner.contains(l));
+        if other_cut || !label {
+            out.push_str(&rest[open..open + len + 1]);
+        }
+        rest = &rest[open + len + 1..];
+    }
+    out.push_str(rest);
+    let lower = out.to_lowercase();
+    let cut = [" feat. ", " feat ", " ft. ", " ft "].iter().filter_map(|m| lower.find(m)).min().unwrap_or(out.len());
+    fold_title(out[..cut].trim()).split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
 pub fn fold_title(s: &str) -> String {
     s.trim()
         .to_lowercase()

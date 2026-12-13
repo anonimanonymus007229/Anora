@@ -397,6 +397,16 @@ impl Database {
         Ok(())
     }
 
+    /// Rewrites the latest play of `video_id` as `track` (a music video that
+    /// played as its song).
+    pub fn replace_last_history(&self, video_id: &str, track: &model::Track) -> Result<()> {
+        self.conn.lock().execute(
+            "UPDATE history SET video_id = ?2, track = ?3 WHERE id = (SELECT MAX(id) FROM history WHERE video_id = ?1)",
+            params![video_id, track.video_id, serde_json::to_string(track)?],
+        )?;
+        Ok(())
+    }
+
     pub fn history(&self, limit: usize) -> Result<Vec<HistoryRow>> {
         let conn = self.conn.lock();
         let mut stmt = conn.prepare("SELECT track, played_at FROM history ORDER BY played_at DESC, id DESC LIMIT ?1")?;

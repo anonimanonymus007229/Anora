@@ -4,7 +4,7 @@
 ; Output: target\installer\Sonora-Setup-<version>.exe
 
 #define AppName "Sonora"
-#define AppVersion "1.0.4"
+#define AppVersion "1.0.5"
 #define AppExe "sonora.exe"
 #define Root ".."
 

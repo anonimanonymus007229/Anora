@@ -26,6 +26,8 @@ struct Resolved {
     loudness_db: Option<f32>,
     duration: Option<f64>,
     stats: StreamStats,
+    /// The song played in place of a music video (see `song_for_video`).
+    song: Option<Track>,
 }
 
 fn resolve(yt: &YouTube, db: &Database, module: Option<(ModuleEntry, ModuleTrack)>, track: &Track) -> Result<Resolved> {
@@ -36,6 +38,7 @@ fn resolve(yt: &YouTube, db: &Database, module: Option<(ModuleEntry, ModuleTrack
             loudness_db: None,
             duration: track.duration_sec.map(f64::from),
             stats: StreamStats { codec: Some(ext), source: "Local file".into(), ..Default::default() },
+            song: None,
         });
     }
     if let Some((entry, mt)) = module {
@@ -71,6 +74,7 @@ fn resolve(yt: &YouTube, db: &Database, module: Option<(ModuleEntry, ModuleTrack
                 source: s.provider.clone().unwrap_or_else(|| m.manifest.display_name().to_string()),
                 ..Default::default()
             },
+            song: None,
         });
     }
     if track.video_id.starts_with("spotify:") {
@@ -84,14 +88,19 @@ fn resolve(yt: &YouTube, db: &Database, module: Option<(ModuleEntry, ModuleTrack
                 loudness_db: None,
                 duration: track.duration_sec.map(f64::from),
                 stats: StreamStats { codec: Some(ext), source: "Downloaded".into(), ..Default::default() },
+                song: None,
             });
         }
     }
-    let s = yt.resolve_stream(&track.video_id)?;
+    let song = song_for_video(yt, db, track);
+    let playing = song.as_ref().unwrap_or(track);
+    let s = yt.resolve_stream(&playing.video_id)?;
+    let duration = s.duration_sec.or(playing.duration_sec.map(f64::from));
     Ok(Resolved {
+        song,
         media: Media::Http { url: s.url.clone(), length: s.content_length },
         loudness_db: s.loudness_db,
-        duration: s.duration_sec.or(track.duration_sec.map(f64::from)),
+        duration,
         stats: StreamStats {
             codec: Some(s.codec.clone()),
             itag: Some(s.itag.to_string()),
@@ -105,7 +114,57 @@ fn resolve(yt: &YouTube, db: &Database, module: Option<(ModuleEntry, ModuleTrack
     })
 }
 
+/// The song to play for a music video, so lyrics timed to the song line up.
+/// Remembered: a video's song for 30 days, "no song" for a day.
+fn song_for_video(yt: &YouTube, db: &Database, track: &Track) -> Option<Track> {
+    let key = format!("song-for-video:{}", track.video_id);
+    if let Some(saved) = db.cache_get(&key) {
+        return serde_json::from_str::<Option<Track>>(&saved).ok().flatten();
+    }
+    match yt.song_for_video(track) {
+        Ok(song) => {
+            let ttl = if song.is_some() { 30 * 86_400 } else { 86_400 };
+            let _ = db.cache_put(&key, &serde_json::to_string(&song).unwrap_or_default(), ttl);
+            if let Some(s) = &song {
+                log::info!("music video {} plays as its song {}", track.video_id, s.video_id);
+            }
+            song
+        }
+        Err(e) => {
+            log::info!("couldn't look for {}'s song: {e:#}", track.video_id);
+            None
+        }
+    }
+}
+
 impl Sonora {
+    /// Puts the song in a music video's place in the queue; if it is playing,
+    /// the cover, lyrics, history, scrobble and Discord status follow.
+    fn swap_in_song(&mut self, entry_id: &str, song: Track, cx: &mut Context<Self>) {
+        let Some(entry) = self.player.queue.iter_mut().find(|e| e.entry_id == entry_id) else { return };
+        let video = std::mem::replace(&mut entry.track, song.clone());
+        if !self.player.current().is_some_and(|e| e.entry_id == entry_id) {
+            return;
+        }
+        let stats = self.player.now_playing.as_ref().and_then(|n| n.stats.clone());
+        let mut np = state::NowPlaying::from_track(&song);
+        np.stats = stats;
+        self.player.now_playing = Some(np);
+        let _ = self.db.replace_last_history(&video.video_id, &song);
+        if self.scrobble_track.as_ref().is_some_and(|(id, _)| id == entry_id) {
+            self.scrobble_track = Some((entry_id.to_string(), song.clone()));
+            if self.settings.scrobble.send_now_playing {
+                self.send_scrobble(&song, false, cx);
+            }
+        }
+        if self.settings.lyrics.enabled {
+            self.fetch_lyrics(&song, cx);
+        }
+        self.presence_sent = None;
+        self.save_session();
+        cx.notify();
+    }
+
     fn module_for(&self, track: &Track) -> Option<(ModuleEntry, ModuleTrack)> {
         self.module_tracks.get(&track.video_id).cloned()
     }
@@ -139,7 +198,10 @@ impl Sonora {
                 return;
             }
             match res {
-                Ok(r) => {
+                Ok(mut r) => {
+                    if let Some(song) = r.song.take() {
+                        this.swap_in_song(&entry.entry_id, song, cx);
+                    }
                     this.stats = Some(r.stats.clone());
                     if let Some(np) = this.player.now_playing.as_mut() {
                         np.stats = Some(r.stats);
@@ -198,18 +260,23 @@ impl Sonora {
         self.prepared_next = Some(entry.entry_id.clone());
         let (yt, db, module) = (self.yt.clone(), self.db.clone(), self.module_for(&entry.track));
         let track = entry.track.clone();
-        self.bg(cx, move || resolve(&yt, &db, module, &track), move |this, res, _| {
+        self.bg(cx, move || resolve(&yt, &db, module, &track), move |this, res, cx| {
             if this.prepared_next.as_deref() != Some(entry.entry_id.as_str()) {
                 return;
             }
             match res {
-                Ok(r) => engine.queue_next(Some(TrackSpec {
-                    key: entry.entry_id.clone(),
-                    media: r.media,
-                    start_sec: 0.0,
-                    loudness_db: r.loudness_db,
-                    duration_hint: r.duration,
-                })),
+                Ok(mut r) => {
+                    if let Some(song) = r.song.take() {
+                        this.swap_in_song(&entry.entry_id, song, cx);
+                    }
+                    engine.queue_next(Some(TrackSpec {
+                        key: entry.entry_id.clone(),
+                        media: r.media,
+                        start_sec: 0.0,
+                        loudness_db: r.loudness_db,
+                        duration_hint: r.duration,
+                    }));
+                }
                 Err(e) => {
                     log::info!("next track not prepared: {e:#}");
                     this.prepared_next = None;
