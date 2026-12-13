@@ -439,19 +439,38 @@ impl Sonora {
         );
     }
 
-    /// Loads a Spotify playlist, then finds each song on YouTube Music in turn.
+    /// Loads a Spotify playlist, then finds its songs on YouTube Music, several
+    /// at once. Matches are remembered, so a playlist opened before fills in
+    /// at once and only new songs are looked up.
     pub fn load_spotify_playlist(&mut self, id: String, cx: &mut Context<Self>) {
         let key = crate::app::page_key(&Route::SpotifyPlaylist { id: id.clone() }, &self.scope);
         let client = spotify_client();
         let yt = self.yt.clone();
+        let db = self.db.clone();
         cx.spawn(async move |this, cx| {
             let loaded = cx
                 .background_executor()
-                .spawn(async move {
-                    spotify_library(client.as_deref())?.playlist(&id)
+                .spawn({
+                    let db = db.clone();
+                    async move {
+                        let (playlist, tracks) = spotify_library(client.as_deref())?.playlist(&id)?;
+                        // Each row with its remembered match, if any.
+                        let rows: Vec<(Track, bool)> = tracks
+                            .iter()
+                            .map(|t| match remembered_match(&db, &t.id) {
+                                Some(Some(mut found)) => {
+                                    found.thumbnail = found.thumbnail.or(t.image.clone());
+                                    (found, true)
+                                }
+                                Some(None) => (Track { unavailable: Some(model::Unavailable::Missing), ..t.as_pending_track() }, true),
+                                None => (t.as_pending_track(), false),
+                            })
+                            .collect();
+                        anyhow::Ok((playlist, tracks, rows))
+                    }
                 })
                 .await;
-            let (playlist, tracks) = match loaded {
+            let (playlist, tracks, rows) = match loaded {
                 Ok(v) => v,
                 Err(e) => {
                     let _ = this.update(cx, |this, cx| {
@@ -461,14 +480,32 @@ impl Sonora {
                     return;
                 }
             };
-            let pending: Vec<Track> = tracks.iter().map(|t| t.as_pending_track()).collect();
+            let todo: Vec<(usize, providers::spotify::SpotifyTrack)> =
+                tracks.into_iter().zip(&rows).enumerate().filter(|(_, (_, (_, known)))| !known).map(|(i, (t, _))| (i, t)).collect();
+            let shown: Vec<Track> = rows.into_iter().map(|(t, _)| t).collect();
             let _ = this.update(cx, |this, cx| {
-                this.pages.insert(key.clone(), Page::SpotifyPlaylist { playlist, tracks: pending, matching: true });
+                this.pages.insert(key.clone(), Page::SpotifyPlaylist { playlist, tracks: shown, matching: !todo.is_empty() });
                 cx.notify();
             });
-            for (i, st) in tracks.into_iter().enumerate() {
-                let yt = yt.clone();
-                let found = cx.background_executor().spawn(async move { providers::spotify::match_on_youtube(&yt, &st) }).await;
+            // A sliding window: MATCHES_AT_ONCE lookups run at a time, each
+            // finished one is shown and the next one starts.
+            let mut queue = todo.into_iter();
+            let mut running = std::collections::VecDeque::new();
+            loop {
+                while running.len() < MATCHES_AT_ONCE {
+                    let Some((i, st)) = queue.next() else { break };
+                    let yt = yt.clone();
+                    let db = db.clone();
+                    running.push_back(cx.background_executor().spawn(async move {
+                        let found = providers::spotify::match_on_youtube(&yt, &st);
+                        if let Ok(found) = &found {
+                            remember_match(&db, &st.id, found.as_ref());
+                        }
+                        (i, found)
+                    }));
+                }
+                let Some(next) = running.pop_front() else { break };
+                let (i, found) = next.await;
                 let alive = this.update(cx, |this, cx| {
                     if let Some(Page::SpotifyPlaylist { tracks, .. }) = this.pages.get_mut(&key) {
                         if let Some(row) = tracks.get_mut(i) {
@@ -971,6 +1008,33 @@ pub fn open_url(url: &str) -> Result<()> {
 /// The Spotify library, read the way the account is signed in: a developer
 /// app's OAuth through the Web API, else the browser's session through the
 /// web player's own queries (the Web API rate-limits that token at once).
+/// How many Spotify songs are looked up on YouTube Music at once (the web
+/// app's MATCH_PARALLELISM).
+const MATCHES_AT_ONCE: usize = 6;
+const MATCH_FOUND_TTL: i64 = 30 * 24 * 3600;
+const MATCH_MISSING_TTL: i64 = 24 * 3600;
+
+/// A Spotify song's remembered YouTube Music match: `Some(None)` when it was
+/// looked up and not found, `None` when it was never looked up.
+fn remembered_match(db: &storage::Database, spotify_id: &str) -> Option<Option<Track>> {
+    let v = db.cache_get(&format!("spotify-match:{spotify_id}"))?;
+    if v == "missing" {
+        return Some(None);
+    }
+    serde_json::from_str::<Track>(&v).ok().map(Some)
+}
+
+fn remember_match(db: &storage::Database, spotify_id: &str, found: Option<&Track>) {
+    let key = format!("spotify-match:{spotify_id}");
+    let stored = match found {
+        Some(t) => serde_json::to_string(t).ok().map(|v| (v, MATCH_FOUND_TTL)),
+        None => Some(("missing".to_string(), MATCH_MISSING_TTL)),
+    };
+    if let Some((v, ttl)) = stored {
+        let _ = db.cache_put(&key, &v, ttl);
+    }
+}
+
 pub fn spotify_library(client: Option<&str>) -> Result<Box<dyn providers::spotify::Library>> {
     use providers::spotify::{Spotify, WebLibrary};
     if auth::spotify::signed_in() {

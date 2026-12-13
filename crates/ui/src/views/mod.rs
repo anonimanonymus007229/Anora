@@ -118,7 +118,9 @@ impl Sonora {
                 let gutter = self.page_layout.1;
                 self.page_frames = false;
                 self.page_tint = None;
+                let started = std::time::Instant::now();
                 let page = self.render_page(cx);
+                hosts::meter::slow("building the page", started.elapsed());
                 if self.page_frames {
                     window.request_animation_frame();
                 }

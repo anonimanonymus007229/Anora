@@ -161,6 +161,9 @@ pub struct Sonora {
     pub drag: Option<(Knob, f32)>,
     pub knob_bounds: Rc<RefCell<HashMap<Knob, Bounds<Pixels>>>>,
     pub page_scroll: ScrollHandle,
+    /// Where each long track list starts inside the scrolling page, measured
+    /// as it is drawn, so only the rows on screen are built.
+    pub list_tops: HashMap<&'static str, Rc<std::cell::Cell<f32>>>,
     pub sleep: SleepTimer,
     pub scrobble: ScrobbleClock,
     /// The track the scrobble clock is timing (the queue may have moved on).
@@ -317,6 +320,7 @@ impl Sonora {
             drag: None,
             knob_bounds: Rc::new(RefCell::new(HashMap::new())),
             page_scroll: ScrollHandle::new(),
+            list_tops: HashMap::new(),
             sleep: SleepTimer::default(),
             scrobble: ScrobbleClock::default(),
             scrobble_track: None,
@@ -374,6 +378,26 @@ impl Sonora {
         // Development aid: `SONORA_DEV_PLAYER=1` opens the player and starts
         // the restored track, to watch its motion without clicking;
         // `SONORA_DEV_PLAYER=pill` only starts it.
+        // `SONORA_DEV_ROUTE=spotify:<playlist id>` opens that Spotify playlist.
+        // Then, every 2 s, scrolls the page down by a screen, to watch long lists.
+        if let Some(id) = std::env::var("SONORA_DEV_ROUTE").ok().and_then(|r| r.strip_prefix("spotify:").map(String::from)) {
+            cx.spawn(async move |this, cx| {
+                cx.background_executor().timer(std::time::Duration::from_secs(3)).await;
+                let _ = this.update(cx, |this, cx| this.navigate(Route::SpotifyPlaylist { id }, cx));
+                for _ in 0..20 {
+                    cx.background_executor().timer(std::time::Duration::from_secs(2)).await;
+                    let alive = this.update(cx, |this, cx| {
+                        let y = this.page_scroll.offset().y - this.page_scroll.bounds().size.height;
+                        this.page_scroll.set_offset(point(px(0.0), y));
+                        cx.notify();
+                    });
+                    if alive.is_err() {
+                        break;
+                    }
+                }
+            })
+            .detach();
+        }
         if let Some(dev) = std::env::var_os("SONORA_DEV_PLAYER") {
             let full = dev != "pill";
             cx.spawn(async move |this, cx| {

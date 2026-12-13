@@ -340,10 +340,63 @@ pub fn track_row(app: &mut Sonora, ctx: &RowContext, i: usize, cx: &mut Context<
         .into_any_element()
 }
 
+/// Lists longer than this build only the rows near the screen.
+const WINDOWED_FROM: usize = 60;
+/// Rows built above and below the visible ones, so a fast scroll never shows a gap.
+const OVERSCAN: f32 = 12.0;
+
 pub fn track_list(app: &mut Sonora, ctx: &RowContext, cx: &mut Context<Sonora>) -> Div {
     let n = ctx.tracks.len();
-    let rows: Vec<AnyElement> = (0..n).map(|i| track_row(app, ctx, i, cx)).collect();
-    div().flex().flex_col().children(rows)
+    if n <= WINDOWED_FROM {
+        let rows: Vec<AnyElement> = (0..n).map(|i| track_row(app, ctx, i, cx)).collect();
+        return div().flex().flex_col().children(rows);
+    }
+    // Every row has the same height, so the visible ones follow from the
+    // page's scroll position; the rest are empty space of the same size. Rows
+    // off screen are neither laid out nor asked for their artwork.
+    let row_h = if ctx.show_art { 56.0 } else { 44.0 };
+    let top_cell = app.list_tops.entry(ctx.id).or_insert_with(|| std::rc::Rc::new(std::cell::Cell::new(f32::NAN))).clone();
+    let viewport = app.page_scroll.bounds();
+    let view_h = f32::from(viewport.size.height).max(1200.0);
+    let scrolled = -f32::from(app.page_scroll.offset().y);
+    let top = top_cell.get();
+    let (first, last) = if top.is_nan() {
+        (0, ((view_h / row_h) + OVERSCAN) as usize)
+    } else {
+        let from = ((scrolled - top) / row_h - OVERSCAN).floor().max(0.0) as usize;
+        let to = ((scrolled + view_h - top) / row_h + OVERSCAN).ceil().max(0.0) as usize;
+        (from, to)
+    };
+    let last = last.min(n);
+    let first = first.min(last);
+    let rows: Vec<AnyElement> = (first..last).map(|i| track_row(app, ctx, i, cx)).collect();
+    let scroll = app.page_scroll.clone();
+    // Measures where the list sits in the page; when that moved, draws again
+    // with the right rows.
+    let measure = canvas(
+        move |bounds, window, _| {
+            let viewport = scroll.bounds();
+            let at = f32::from(bounds.origin.y - viewport.origin.y - scroll.offset().y);
+            let before = top_cell.get();
+            top_cell.set(at);
+            if before.is_nan() || (before - at).abs() > 1.0 {
+                window.refresh();
+            }
+        },
+        |_, _, _, _| {},
+    )
+    .absolute()
+    .top_0()
+    .left_0()
+    .size_0();
+    div()
+        .relative()
+        .flex()
+        .flex_col()
+        .child(measure)
+        .child(div().flex_none().h(px(first as f32 * row_h)))
+        .children(rows)
+        .child(div().flex_none().h(px((n - last) as f32 * row_h)))
 }
 
 // ---- lockups & shelves ---------------------------------------------------------------

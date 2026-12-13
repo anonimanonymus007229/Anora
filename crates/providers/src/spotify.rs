@@ -193,7 +193,7 @@ impl Library for Spotify {
 }
 
 /// Runs one persisted query: (operation name, variables) to the response.
-pub type Query = Box<dyn Fn(&str, Value) -> Result<Value> + Send>;
+pub type Query = Box<dyn Fn(&str, Value) -> Result<Value> + Send + Sync>;
 
 /// The library through the web player's queries.
 pub struct WebLibrary {
@@ -300,6 +300,9 @@ pub fn parse_liked_page(root: &Value) -> Result<(Vec<SpotifyTrack>, usize, usize
 
 /// Pages stop at this many tracks, as `paged` does for the Web API.
 const TRACK_CAP: usize = 5000;
+/// Tracks per page, and how many pages are fetched at once.
+const PAGE: usize = 100;
+const PAGES_AT_ONCE: usize = 8;
 
 impl WebLibrary {
     pub fn new(query: Query) -> Self {
@@ -310,25 +313,47 @@ impl WebLibrary {
         (self.query)(op, vars)
     }
 
-    fn tracks(&self, id: &str) -> Result<Vec<SpotifyTrack>> {
-        let mut out = Vec::new();
-        let mut offset = 0;
-        loop {
-            let (items, total, raw) = if id == LIKED_SONGS_ID {
-                parse_liked_page(&self.q("fetchLibraryTracks", serde_json::json!({ "offset": offset, "limit": 100 }))?)?
-            } else {
-                parse_track_page(&self.q(
-                    "fetchPlaylist",
-                    serde_json::json!({ "uri": format!("spotify:playlist:{id}"), "offset": offset, "limit": 100, "enableWatchFeedEntrypoint": false }),
-                )?)?
-            };
-            out.extend(items);
-            offset += raw;
-            if raw == 0 || offset >= total || out.len() >= TRACK_CAP {
-                break;
-            }
+    /// One page of a playlist (or Liked Songs) as Spotify answers it.
+    fn page(&self, id: &str, offset: usize) -> Result<Value> {
+        if id == LIKED_SONGS_ID {
+            self.q("fetchLibraryTracks", serde_json::json!({ "offset": offset, "limit": PAGE }))
+        } else {
+            self.q("fetchPlaylist", serde_json::json!({ "uri": format!("spotify:playlist:{id}"), "offset": offset, "limit": PAGE, "enableWatchFeedEntrypoint": false }))
         }
-        Ok(out)
+    }
+
+    fn parse_page(id: &str, root: &Value) -> Result<(Vec<SpotifyTrack>, usize, usize)> {
+        if id == LIKED_SONGS_ID {
+            parse_liked_page(root)
+        } else {
+            parse_track_page(root)
+        }
+    }
+
+    /// The first page (which also carries the playlist's name and cover) and
+    /// every track. Once the first page gives the total, the other pages are
+    /// fetched at the same time, a few at once, instead of one after another.
+    fn tracks(&self, id: &str) -> Result<(Value, Vec<SpotifyTrack>)> {
+        let first = self.page(id, 0)?;
+        let (mut out, total, raw) = Self::parse_page(id, &first)?;
+        if raw == 0 || raw >= total {
+            return Ok((first, out));
+        }
+        let offsets: Vec<usize> = (raw..total.min(TRACK_CAP)).step_by(PAGE).collect();
+        let mut pages: Vec<Option<Result<Vec<SpotifyTrack>>>> = (0..offsets.len()).map(|_| None).collect();
+        for (chunk, slots) in offsets.chunks(PAGES_AT_ONCE).zip(pages.chunks_mut(PAGES_AT_ONCE)) {
+            std::thread::scope(|s| {
+                let running: Vec<_> = chunk.iter().map(|&offset| s.spawn(move || self.page(id, offset).and_then(|v| Self::parse_page(id, &v)).map(|p| p.0))).collect();
+                for (slot, handle) in slots.iter_mut().zip(running) {
+                    *slot = Some(handle.join().unwrap_or_else(|_| Err(anyhow::anyhow!("Spotify page request failed"))));
+                }
+            });
+        }
+        for page in pages.into_iter().flatten() {
+            out.extend(page?);
+        }
+        out.truncate(TRACK_CAP);
+        Ok((first, out))
     }
 }
 
@@ -368,10 +393,10 @@ impl Library for WebLibrary {
     }
 
     fn playlist(&self, id: &str) -> Result<(SpotifyPlaylist, Vec<SpotifyTrack>)> {
+        let (root, tracks) = self.tracks(id)?;
         let info = if id == LIKED_SONGS_ID {
             SpotifyPlaylist { id: id.into(), name: "Liked Songs".into(), owner: String::new(), image: Some(LIKED_COVER.into()), track_count: 0 }
         } else {
-            let root = self.q("fetchPlaylist", serde_json::json!({ "uri": format!("spotify:playlist:{id}"), "offset": 0, "limit": 1, "enableWatchFeedEntrypoint": false }))?;
             let pl = ptr(&root, "/data/playlistV2");
             SpotifyPlaylist {
                 id: id.into(),
@@ -381,7 +406,6 @@ impl Library for WebLibrary {
                 track_count: ptr(pl, "/content/totalCount").as_u64().unwrap_or(0) as u32,
             }
         };
-        let tracks = self.tracks(id)?;
         Ok((SpotifyPlaylist { track_count: tracks.len() as u32, ..info }, tracks))
     }
 }

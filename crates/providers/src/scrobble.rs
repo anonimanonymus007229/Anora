@@ -80,8 +80,12 @@ impl LastFm {
     }
 
     pub fn now_playing(&self, s: &Scrobble) -> Result<()> {
-        let mut p = vec![("artist", s.artist.clone()), ("track", s.title.clone()), ("sk", self.sk()?), ("duration", s.duration_sec.to_string())];
-        if let Some(a) = &s.album {
+        let mut p = vec![("artist", s.artist.clone()), ("track", s.title.clone()), ("sk", self.sk()?)];
+        // An unknown length is left out, never sent as 0.
+        if s.duration_sec > 0 {
+            p.push(("duration", s.duration_sec.to_string()));
+        }
+        if let Some(a) = s.album.as_ref().filter(|a| !a.trim().is_empty()) {
             p.push(("album", a.clone()));
         }
         self.call("track.updateNowPlaying", p, true).map(|_| ())
@@ -92,10 +96,13 @@ impl LastFm {
             ("artist", s.artist.clone()),
             ("track", s.title.clone()),
             ("timestamp", s.started_at.to_string()),
-            ("duration", s.duration_sec.to_string()),
             ("sk", self.sk()?),
         ];
-        if let Some(a) = &s.album {
+        // An unknown length is left out, never sent as 0.
+        if s.duration_sec > 0 {
+            p.push(("duration", s.duration_sec.to_string()));
+        }
+        if let Some(a) = s.album.as_ref().filter(|a| !a.trim().is_empty()) {
             p.push(("album", a.clone()));
         }
         let v = self.call("track.scrobble", p, true)?;
@@ -110,7 +117,7 @@ impl LastFm {
                 "5" => "daily scrobble limit reached",
                 _ => "ignored",
             };
-            bail!("Last.fm ignored the scrobble ({reason})");
+            bail!("Last.fm ignored the scrobble ({reason}, code {why})");
         }
         Ok(())
     }
@@ -133,9 +140,12 @@ impl ListenBrainz {
             "track_metadata": {
                 "artist_name": s.artist,
                 "track_name": s.title,
-                "additional_info": { "duration_ms": s.duration_sec as u64 * 1000, "media_player": "Sonora", "submission_client": "Sonora Desktop" }
+                "additional_info": { "media_player": "Sonora", "submission_client": "Sonora Desktop" }
             }
         });
+        if s.duration_sec > 0 {
+            listen["track_metadata"]["additional_info"]["duration_ms"] = json!(s.duration_sec as u64 * 1000);
+        }
         if let Some(a) = &s.album {
             listen["track_metadata"]["release_name"] = json!(a);
         }

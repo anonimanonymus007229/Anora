@@ -540,6 +540,16 @@ impl Sonora {
                 let d = self.duration().round() as u32;
                 self.scrobble.set_duration(&self.settings.scrobble.clone(), d);
             }
+            // A track that came without a length (home mixes, radio) gets the
+            // one the player measured, so the scrobble carries it.
+            let measured = self.duration().round() as u32;
+            if measured > 0 {
+                if let Some((id, t)) = self.scrobble_track.as_mut() {
+                    if Some(id.as_str()) == self.scrobble.key() && t.duration_sec.unwrap_or(0) == 0 {
+                        t.duration_sec = Some(measured);
+                    }
+                }
+            }
             if let Some(ScrobbleEvent::Scrobble) = self.scrobble.poll(now_ms()) {
                 if let Some((_, t)) = self.scrobble_track.clone() {
                     self.send_scrobble(&t, true, cx);
@@ -718,7 +728,15 @@ impl Sonora {
             duration_sec: track.duration_sec.unwrap_or(0),
             started_at: if started_at > 0 { started_at } else { storage::now_secs() - self.position() as i64 },
         };
-        log::info!("{}: {} — {} (started {})", if submit { "scrobble" } else { "now playing" }, item.artist, item.title, item.started_at);
+        log::info!(
+            "{}: {} — {} (album {:?}, duration {} s, started {})",
+            if submit { "scrobble" } else { "now playing" },
+            item.artist,
+            item.title,
+            item.album,
+            item.duration_sec,
+            item.started_at
+        );
         // `SONORA_SCROBBLE_DRY=1`: log what would be sent, send nothing (for testing).
         if std::env::var_os("SONORA_SCROBBLE_DRY").is_some() {
             return;
