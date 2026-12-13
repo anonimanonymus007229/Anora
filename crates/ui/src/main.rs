@@ -1,5 +1,9 @@
 //! Sonora for the desktop: a native gpui-kit port of the web app.
 
+// A release build is a windowed app on Windows (no console beside it); a
+// debug build keeps the console for its log.
+#![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
+
 mod app;
 mod art;
 mod assets;
