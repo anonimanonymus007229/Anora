@@ -3,6 +3,7 @@
 //! overlays (suggestions, dialogs, toasts).
 
 pub mod dialogs;
+pub mod onboarding;
 pub mod pages;
 pub mod player;
 pub mod settings;
@@ -103,6 +104,7 @@ impl Render for Sonora {
             .when(self.full_screen.is_some(), |d| d.child(full_host))
             .when(self.nerd_stats_open, |d| d.child(self.render_nerd_stats(cx)))
             .when(self.suggestions.is_some(), |d| d.child(self.render_suggestions(window, cx)))
+            .when_some(self.onboarding, |d, step| d.child(self.render_onboarding(step, cx)))
             // The frameless window's drag strip and controls, over everything (web `--z-web-chrome`).
             .child(self.render_title_bar(window))
     }

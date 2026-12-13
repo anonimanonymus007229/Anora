@@ -91,7 +91,7 @@ impl Sonora {
                 };
                 let signed_in = creds.is_some();
                 yt.set_credentials(creds);
-                if signed_in { yt.account().map(Some) } else { Ok(None) }
+                if signed_in { yt.account().map(|a| Some(crate::showcase::account(a))) } else { Ok(None) }
             },
             move |this, res, cx| {
                 if generation != this.accounts.generation {

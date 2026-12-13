@@ -769,6 +769,7 @@ impl Sonora {
             row(self, "Data folder", &dir.to_string_lossy(), pill_button("data-open", Some("folder-open"), "Open", false, self, move |_, _, _| {
                 let _ = crate::services::open_url(&open_dir.to_string_lossy());
             }, cx).into_any_element()),
+            row(self, "Setup guide", "Walk through the extension, sign-in and Last.fm again", pill_button("onb-again", None, "Show", false, self, |a, _, cx| a.onboarding_settings_row_action(cx), cx).into_any_element()),
             row(self, "Debug", "Engine and connection details", pill_button("debug", None, "Open", false, self, |a, _, cx| a.navigate(Route::Debug, cx), cx).into_any_element()),
         ])]
     }

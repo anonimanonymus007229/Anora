@@ -503,6 +503,8 @@ pub struct Settings {
     pub library: LibrarySettings,
     pub appearance: AppearanceSettings,
     pub desktop: DesktopSettings,
+    /// The first-run guide was finished or skipped.
+    pub onboarded: bool,
 }
 
 #[cfg(test)]

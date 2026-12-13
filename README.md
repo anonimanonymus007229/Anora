@@ -21,6 +21,18 @@
 
 [Download](https://github.com/skidium/Sonora/releases/latest) · [Features](#features) · [Getting started](#getting-started) · [How it works](#how-it-works) · [Keys](#keys) · [Credits](#credits) · [Disclaimer](#disclaimer)
 
+<br/>
+
+<img src=".github/assets/player.png" alt="The full-screen player: cover art and controls on the left, lyrics lighting up word by word on the right" width="100%" />
+
+<sub>The full-screen player, with lyrics that light up as they're sung.</sub>
+
+<br/><br/>
+
+<img src=".github/assets/home.png" alt="The home page: song mixes, Listen again and albums, with the library in the sidebar" width="100%" />
+
+<sub>Home: your YouTube Music mixes and recommendations, with your library and playlists in the sidebar.</sub>
+
 </div>
 
 > [!IMPORTANT]
@@ -84,13 +96,15 @@ Sonora started as a native port of the [BitChord](https://bitchord.in) web app a
 
 ### Install
 
-Get `Sonora-Setup-1.0.2.exe` from the [latest release](https://github.com/skidium/Sonora/releases/latest) and run it. It installs for your user only, so it doesn't ask for admin rights. It adds Sonora to the Start menu, and you remove it from **Settings → Apps** like anything else.
+Get `Sonora-Setup-1.0.3.exe` from the [latest release](https://github.com/skidium/Sonora/releases/latest) and run it. It installs for your user only, so it doesn't ask for admin rights. It adds Sonora to the Start menu, and you remove it from **Settings → Apps** like anything else.
 
 If you used BitChord's desktop build before, Sonora moves its settings, library and sign-ins over the first time it starts.
 
 ### Sign in
 
-Open **Settings › Account**. Either pair the browser extension in [`extension/`](extension/) (load it unpacked in Chrome, Edge, Brave or Firefox) so Sonora follows the YouTube Music and Spotify accounts you use there, or sign in with Google directly. Everything Sonora keeps for an account goes in Windows Credential Manager, never in a file.
+The first time Sonora opens, a short setup guide walks you through adding the browser extension, pairing it and connecting Last.fm. You can open it again from **Settings › Desktop**.
+
+To do it by hand, open **Settings › Account**. Either pair the browser extension in [`extension/`](extension/) (load it unpacked in Chrome, Edge, Brave or Firefox) so Sonora follows the YouTube Music and Spotify accounts you use there, or sign in with Google directly. Everything Sonora keeps for an account goes in Windows Credential Manager, never in a file.
 
 ### From source
 
@@ -125,7 +139,7 @@ cargo build --release -p sonora
 iscc installer\sonora.iss
 ```
 
-You get `target\installer\Sonora-Setup-1.0.2.exe`.
+You get `target\installer\Sonora-Setup-1.0.3.exe`.
 
 ---
 

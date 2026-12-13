@@ -154,6 +154,8 @@ pub struct Sonora {
     pub side_panel: Option<SidePanel>,
     pub full_screen: Option<FullScreenPanel>,
     pub nerd_stats_open: bool,
+    /// The first-run guide's step, while it is open.
+    pub onboarding: Option<usize>,
     pub search_input: Entity<InputState>,
     pub suggestions: Option<Suggestions>,
     suggest_seq: u64,
@@ -313,6 +315,7 @@ impl Sonora {
             side_panel: None,
             full_screen: None,
             nerd_stats_open: false,
+            onboarding: None,
             search_input,
             suggestions: None,
             suggest_seq: 0,
@@ -372,12 +375,16 @@ impl Sonora {
         };
         theme::apply(&app.palette, Some(window), cx);
         app.apply_engine_settings();
+        if !app.settings.onboarded && std::env::var_os("SONORA_SHOWCASE_NAME").is_none() {
+            app.onboarding = Some(0);
+        }
+        // Development aid: `SONORA_DEV_ONBOARDING=<step>` opens the guide at that step.
+        if let Some(step) = std::env::var("SONORA_DEV_ONBOARDING").ok().and_then(|v| v.parse().ok()) {
+            app.onboarding = Some(step);
+        }
         app.restore_session();
         app.start_bridge();
         app.connect_accounts(cx);
-        // Development aid: `SONORA_DEV_PLAYER=1` opens the player and starts
-        // the restored track, to watch its motion without clicking;
-        // `SONORA_DEV_PLAYER=pill` only starts it.
         // `SONORA_DEV_ROUTE=spotify:<playlist id>` opens that Spotify playlist.
         // Then, every 2 s, scrolls the page down by a screen, to watch long lists.
         if let Some(id) = std::env::var("SONORA_DEV_ROUTE").ok().and_then(|r| r.strip_prefix("spotify:").map(String::from)) {
@@ -398,8 +405,14 @@ impl Sonora {
             })
             .detach();
         }
+        // Development aid: `SONORA_DEV_PLAYER=1` opens the player and starts
+        // the restored track, to watch its motion without clicking;
+        // `SONORA_DEV_PLAYER=pill` only starts it; `SONORA_DEV_PLAYER=silent`
+        // opens the player and plays the track muted from its middle (for
+        // screenshots).
         if let Some(dev) = std::env::var_os("SONORA_DEV_PLAYER") {
             let full = dev != "pill";
+            let silent = dev == "silent";
             cx.spawn(async move |this, cx| {
                 cx.background_executor().timer(std::time::Duration::from_secs(3)).await;
                 let _ = this.update(cx, |this, cx| {
@@ -408,6 +421,13 @@ impl Sonora {
                         this.open_full_screen(cx);
                     }
                 });
+                if silent {
+                    cx.background_executor().timer(std::time::Duration::from_secs(4)).await;
+                    let _ = this.update(cx, |this, cx| {
+                        let middle = this.duration() * 0.45;
+                        this.seek(middle, cx);
+                    });
+                }
             })
             .detach();
         }
@@ -447,7 +467,9 @@ impl Sonora {
     pub fn apply_engine_settings(&self) {
         let Some(engine) = &self.engine else { return };
         let p = &self.settings.playback;
-        engine.set_volume(p.output_gain());
+        // `SONORA_DEV_PLAYER=silent` keeps the engine muted, without saving it.
+        let muted = std::env::var_os("SONORA_DEV_PLAYER").is_some_and(|v| v == "silent");
+        engine.set_volume(if muted { 0.0 } else { p.output_gain() });
         engine.set_dsp(audio::Dsp { speed: p.speed, keep_pitch: p.keep_pitch, skip_silence: p.skip_silence, normalize: p.normalize });
         engine.set_transition(if p.automix {
             audio::Transition::Automix { bars: p.automix_bars, fallback_sec: if p.crossfade_sec > 0.0 { p.crossfade_sec } else { 6.0 } }
@@ -699,7 +721,7 @@ impl Sonora {
             this.pages.insert(key, page.unwrap_or_else(|e| Page::Failed(format!("{e:#}"))));
         };
         match route {
-            Route::Home => self.bg(cx, move || yt.home().map(Page::Home), finish),
+            Route::Home => self.bg(cx, move || yt.home().map(|home| Page::Home(crate::showcase::home(&yt, home))), finish),
             Route::New => self.bg(cx, move || yt.new_releases().map(Page::Browse), finish),
             Route::Search { query } if query.is_empty() => self.bg(cx, move || yt.moods_and_genres().map(Page::Categories), finish),
             Route::Search { query } => match self.scope.clone() {

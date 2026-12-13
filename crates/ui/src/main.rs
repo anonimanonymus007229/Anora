@@ -11,6 +11,7 @@ mod mesh;
 mod motion;
 mod playback;
 mod services;
+mod showcase;
 mod theme;
 mod views;
 

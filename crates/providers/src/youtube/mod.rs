@@ -215,7 +215,48 @@ impl YouTube {
             page.shelves.extend(parse::home(&more).shelves);
             token = parse::home_continuation(&more);
         }
+        self.songs_for_videos(&mut page);
         Ok(page)
+    }
+
+    /// Home lists some songs by their music video (a wide still, "463K
+    /// views"). Each such video is swapped for the song itself, with its album
+    /// cover, when YouTube Music has a song of the same title by the same
+    /// artist; a video with no such song stays a video. The lookups run at once.
+    fn songs_for_videos(&self, page: &mut HomePage) {
+        let videos: Vec<(usize, usize, MusicItem)> = page
+            .shelves
+            .iter()
+            .enumerate()
+            // A shelf of music videos stays one; a video among songs is swapped.
+            .filter(|(_, shelf)| shelf.items.iter().filter(|i| i.kind == ItemKind::Video).count() * 2 <= shelf.items.len())
+            .flat_map(|(s, shelf)| shelf.items.iter().enumerate().filter(|(_, i)| i.kind == ItemKind::Video).map(move |(i, item)| (s, i, item.clone())))
+            .take(24)
+            .collect();
+        let found: Vec<Option<MusicItem>> = std::thread::scope(|scope| {
+            let running: Vec<_> = videos.iter().map(|(_, _, v)| scope.spawn(move || self.song_version(v))).collect();
+            running.into_iter().map(|h| h.join().ok().flatten()).collect()
+        });
+        for ((s, i, _), song) in videos.into_iter().zip(found) {
+            if let Some(song) = song {
+                page.shelves[s].items[i] = song;
+            }
+        }
+    }
+
+    /// The catalogue song a music video is a cut of, if YouTube Music has one.
+    /// Titles are compared with look-alike Cyrillic letters read as Latin:
+    /// a video may be "XTT" and its song "ХТТ".
+    fn song_version(&self, video: &MusicItem) -> Option<MusicItem> {
+        let artist = video.artists.first()?.name.clone();
+        let results = self.search(&format!("{} {}", video.title, artist), Some(SearchFilter::Songs)).ok()?;
+        let same_artist = |song: &MusicItem| song.artists.iter().any(|a| fold_title(&a.name) == fold_title(&artist));
+        // Only the same title by the same artist: a near miss stays a video.
+        let mut song = results.songs.iter().find(|s| s.kind == ItemKind::Song && same_artist(s) && fold_title(&s.title) == fold_title(&video.title))?.clone();
+        song.wide = false;
+        // Worded like home's own song cards.
+        song.subtitle = format!("Song • {}", model::join_artists(&song.artists));
+        Some(song)
     }
 
     pub fn new_releases(&self) -> Result<BrowsePage> {
@@ -400,5 +441,38 @@ mod tests {
     fn finds_sapisid_in_a_cookie_header() {
         let c = "SID=1; SAPISID=xyz/abc; HSID=2";
         assert_eq!(Credentials::sapisid(c), Some("xyz/abc"));
+    }
+}
+
+/// A title for comparing: trimmed, lower case, and Cyrillic letters that look
+/// like Latin ones read as those.
+pub fn fold_title(s: &str) -> String {
+    s.trim()
+        .to_lowercase()
+        .chars()
+        .map(|c| match c {
+            'а' => 'a',
+            'в' => 'b',
+            'е' => 'e',
+            'к' => 'k',
+            'м' => 'm',
+            'н' => 'h',
+            'о' => 'o',
+            'р' => 'p',
+            'с' => 'c',
+            'т' => 't',
+            'у' => 'y',
+            'х' => 'x',
+            other => other,
+        })
+        .collect()
+}
+
+#[cfg(test)]
+mod fold_tests {
+    #[test]
+    fn cyrillic_look_alikes_match_latin() {
+        assert_eq!(super::fold_title("ХТТ"), super::fold_title("XTT"));
+        assert_ne!(super::fold_title("Хенни"), super::fold_title("XTT"));
     }
 }
