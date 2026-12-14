@@ -303,6 +303,31 @@ pub fn active_line(lines: &[LyricLine], position_ms: u64) -> Option<usize> {
     after.checked_sub(1)
 }
 
+/// When a word-synced line (or its background vocal) stops being sung, if
+/// it says: a line can run on under the next one when two singers overlap.
+pub fn line_end_ms(line: &LyricLine) -> Option<u64> {
+    let own = line.words.iter().map(|w| w.end_ms).max().or(line.sung_until_ms);
+    let bg = line.background.as_ref().and_then(|b| line_end_ms(b));
+    match (own, bg) {
+        (Some(a), Some(b)) => Some(a.max(b)),
+        (a, b) => a.or(b),
+    }
+}
+
+/// Lines still being sung at `position_ms`: the current one and any earlier
+/// line whose words run on past the next line's start (an overlap between
+/// singers), as am-lyrics keeps every line active until its highlight ends.
+pub fn singing(lines: &[LyricLine], i: usize, position_ms: u64, current: Option<usize>) -> bool {
+    if Some(i) == current {
+        return true;
+    }
+    let Some(line) = lines.get(i) else { return false };
+    if line.time_ms > position_ms || line.is_gap() {
+        return false;
+    }
+    line_end_ms(line).is_some_and(|end| position_ms < end)
+}
+
 /// How far through a span (0..1) the singer is.
 pub fn progress(start_ms: u64, end_ms: u64, position_ms: f64) -> f32 {
     if position_ms <= start_ms as f64 {
@@ -328,6 +353,23 @@ pub fn parse_lrc(lrc: &str) -> Vec<LyricLine> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn overlapping_lines_both_sing() {
+        let w = |s: u64, e: u64| LyricWord::new(s, e, "x");
+        let lines = vec![
+            LyricLine::new(0, "a").with_words(vec![w(0, 500), w(500, 3000)]),
+            LyricLine::new(2000, "b").with_words(vec![w(2000, 2500), w(2500, 4000)]),
+            LyricLine::new(5000, "c").with_words(vec![w(5000, 6000)]),
+        ];
+        let cur = active_line(&lines, 2500);
+        assert_eq!(cur, Some(1));
+        assert!(singing(&lines, 0, 2500, cur), "the first singer is still going");
+        assert!(singing(&lines, 1, 2500, cur));
+        let cur = active_line(&lines, 3200);
+        assert!(!singing(&lines, 0, 3200, cur), "done after its last word");
+        assert!(!singing(&lines, 2, 2500, active_line(&lines, 2500)));
+    }
 
     #[test]
     fn search_cleanups() {

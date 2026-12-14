@@ -92,7 +92,7 @@ impl Sonora {
                 cx,
             ));
 
-        let lcd = self.render_lcd(cx);
+        let lcd = self.render_lcd(window, cx);
 
         // The actions: 28 high, 24 wide, secondary; primary on hover or when on.
         let action = |id: &'static str, glyph: AnyElement, pressed: bool, fades: bool, volume_open: bool| {
@@ -164,7 +164,7 @@ impl Sonora {
                         cx.stop_propagation();
                     })),
             )
-            .child(self.render_volume_slider(level, cx))
+            .child(self.render_volume_slider(level, window, cx))
             .child(
                 action("mute", super::transport::volume_icon(level, 20.0, if muted { p.primary } else { p.secondary }).into_any_element(), muted, false, volume_open)
                     .on_hover(cx.listener(|this, hovered: &bool, _, cx| {
@@ -240,7 +240,7 @@ impl Sonora {
 
     /// The pill's middle (web `Lcd`): 34px artwork, the title and credits,
     /// and the seek line along the bottom with its times on hover.
-    fn render_lcd(&mut self, cx: &mut Context<Self>) -> AnyElement {
+    fn render_lcd(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let p = self.palette;
         let shell = || div().flex_1().min_w(px(180.0)).max_w(px(427.0)).h_full().px(px(16.0));
         let Some(np) = self.player.now_playing.clone() else {
@@ -286,6 +286,7 @@ impl Sonora {
             None => div().truncate().ty(ty::CALLOUT_MEDIUM).text_color(p.secondary).child(np.artist.clone()).into_any_element(),
         };
 
+        let seek_t = self.hover_t("seek", dragging, window);
         let time = |text: String| div().absolute().bottom(px(11.0)).ty(ty::TIME).text_color(p.primary).opacity(0.0).group_hover("scrub", |s| s.opacity(1.0)).when(dragging, |d| d.opacity(1.0)).child(text);
         let catcher = canvas(move |b, _, _| {
             bounds.borrow_mut().insert(Knob::Seek, b);
@@ -307,20 +308,20 @@ impl Sonora {
             .child(catcher)
             .child(time(clock(pos)).left_0())
             .child(time(remaining((dur - pos).max(0.0))).right_0())
-            .child(
+            .child({
+                // 2 px, 4 px under the pointer (web `Lcd` Progress), rounded ends.
+                let h = crate::motion::lerp(2.0, 4.0, seek_t);
                 div()
                     .absolute()
                     .left_0()
                     .right_0()
-                    .bottom(px(6.0))
-                    .h(px(2.0))
-                    .rounded(px(1.0))
-                    .overflow_hidden()
+                    .bottom(px(6.0 - (h - 2.0) / 2.0))
+                    .h(px(h))
+                    .rounded(px(h / 2.0))
                     .bg(p.quaternary)
-                    .group_hover("scrub", |s| s.bottom(px(5.0)).h(px(4.0)))
-                    .when(dragging, |d| d.bottom(px(5.0)).h(px(4.0)))
-                    .child(div().h_full().w(relative(fraction)).bg(p.secondary)),
-            )
+                    .child(crate::app::fill_bar(fraction, h, p.secondary))
+            })
+            .on_hover(cx.listener(|this, on: &bool, _, cx| this.set_hover("seek", *on, cx)))
             .on_mouse_down(MouseButton::Left, cx.listener(|this, ev: &MouseDownEvent, _, cx| {
                 this.drag = Some((Knob::Seek, this.knob_value(Knob::Seek)));
                 this.drag_to(ev.position, cx);
@@ -389,7 +390,7 @@ impl Sonora {
     /// The volume level that slides out beside the speaker (web
     /// `VolumeControl`): 96px wide, 33px in from the group's right edge, over
     /// the buttons it fades out; 8px to the right and clear while closed.
-    fn render_volume_slider(&mut self, level: f32, cx: &mut Context<Self>) -> AnyElement {
+    fn render_volume_slider(&mut self, level: f32, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let p = self.palette;
         let open = self.volume_open;
         let version = self.volume_version;
@@ -414,17 +415,17 @@ impl Sonora {
             .flex()
             .items_center()
             .child(catcher)
-            .child(
+            .child({
+                let t = self.hover_t("volume", dragging, window);
+                let h = crate::motion::lerp(4.0, 8.0, t);
                 div()
                     .w_full()
-                    .h(px(4.0))
-                    .group_hover("vol", |s| s.h(px(8.0)))
-                    .when(dragging, |d| d.h(px(8.0)))
-                    .rounded(px(1000.0))
-                    .overflow_hidden()
+                    .h(px(h))
+                    .rounded(px(h / 2.0))
                     .bg(p.quaternary)
-                    .child(div().h_full().w(relative(level)).bg(if dragging { p.primary } else { p.secondary }).group_hover("vol", |s| s.bg(p.primary))),
-            );
+                    .child(crate::app::fill_bar(level, h, if t > 0.5 { p.primary } else { p.secondary }))
+            })
+            .on_hover(cx.listener(|this, on: &bool, _, cx| this.set_hover("volume", *on, cx)));
         if open {
             el = el
                 .on_mouse_down(MouseButton::Left, cx.listener(|this, ev: &MouseDownEvent, _, cx| {

@@ -415,20 +415,22 @@ impl Sonora {
                     .flex()
                     .items_center()
                     .cursor_pointer()
-                    .child(
+                    .child({
+                        // 4 px, 8 px under the pointer (web full-screen scrubber).
+                        let t = self.hover_t("fs-seek", dragging, window);
+                        let h = crate::motion::lerp(4.0, 8.0, t);
                         div()
                             .relative()
                             .flex_1()
-                            .h(px(if dragging { 8.0 } else { 4.0 }))
-                            .group_hover("fs-scrub", |s| s.h(px(8.0)))
-                            .rounded_full()
-                            .overflow_hidden()
+                            .h(px(h))
+                            .rounded(px(h / 2.0))
                             .bg(p.quaternary)
                             .child(canvas(move |b, _, _| {
                                 bounds.borrow_mut().insert(Knob::FullSeek, b);
                             }, |_, _, _, _| {}).absolute().inset_0())
-                            .child(div().h_full().w(relative(fraction.clamp(0.0, 1.0))).bg(if dragging { p.primary } else { p.secondary }).group_hover("fs-scrub", |s| s.bg(p.primary))),
-                    )
+                            .child(crate::app::fill_bar(fraction, h, if t > 0.5 { p.primary } else { p.secondary }))
+                    })
+                    .on_hover(cx.listener(|this, on: &bool, _, cx| this.set_hover("fs-seek", *on, cx)))
                     .on_mouse_down(MouseButton::Left, cx.listener(|this, ev: &MouseDownEvent, _, cx| {
                         this.drag = Some((Knob::FullSeek, this.knob_value(Knob::FullSeek)));
                         this.drag_to(ev.position, cx);

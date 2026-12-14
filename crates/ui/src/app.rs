@@ -255,6 +255,8 @@ pub struct Sonora {
     pub full_screen_opened: std::time::Instant,
     /// Bumped whenever the volume level opens or closes, to replay its slide.
     pub volume_version: u32,
+    /// Hover state of the seek and volume lines, eased in and out.
+    pub hovers: HashMap<&'static str, (bool, std::time::Instant)>,
     volume_hovered: bool,
     _subs: Vec<Subscription>,
 }
@@ -393,6 +395,7 @@ impl Sonora {
             toasts: Vec::new(),
             update: None,
             update_dismissed: None,
+            hovers: HashMap::new(),
             tray: None,
             window_ref: crate::tray::WindowRef::of(window),
             quitting: false,
@@ -600,6 +603,39 @@ impl Sonora {
             let note = if error { Notification::error(text) } else { Notification::info(text) };
             window.push_notification(note, cx);
         }
+    }
+
+    // ---- eased hovers -----------------------------------------------------------------
+
+    pub fn set_hover(&mut self, id: &'static str, on: bool, cx: &mut Context<Self>) {
+        // Starting from where an unfinished change had got to.
+        let t = self.hover_progress(id);
+        let back = std::time::Duration::from_secs_f32(HOVER_SECS * if on { t } else { 1.0 - t });
+        self.hovers.insert(id, (on, std::time::Instant::now() - back));
+        cx.notify();
+    }
+
+    fn hover_progress(&self, id: &'static str) -> f32 {
+        match self.hovers.get(id) {
+            Some((on, at)) => {
+                let f = (at.elapsed().as_secs_f32() / HOVER_SECS).min(1.0);
+                if *on { f } else { 1.0 - f }
+            }
+            None => 0.0,
+        }
+    }
+
+    /// 0 (resting) to 1 (hovered), eased like the web's `ease-in`
+    /// transitions; asks for frames while it moves.
+    pub fn hover_t(&self, id: &'static str, held: bool, window: &mut Window) -> f32 {
+        if held {
+            return 1.0;
+        }
+        let t = self.hover_progress(id);
+        if t > 0.0 && t < 1.0 {
+            window.request_animation_frame();
+        }
+        crate::motion::Curve::Ease.apply(t)
     }
 
     // ---- tray -------------------------------------------------------------------------
@@ -1426,4 +1462,17 @@ async fn futures_lite_select<T>(job: &mut std::pin::Pin<&mut impl std::future::F
         std::task::Poll::Pending
     })
     .await
+}
+
+/// How long the seek and volume lines take to thicken (web `duration-100`/`120`).
+const HOVER_SECS: f32 = 0.11;
+
+/// A filled bar's left part inside a rounded track: rounded on the left like
+/// the track; on the right only at the very end, as the track's clip would.
+pub fn fill_bar(fraction: f32, height: f32, color: gpui_kit::Hsla) -> gpui_kit::Div {
+    use gpui_kit::*;
+    let r = px(height / 2.0);
+    let f = fraction.clamp(0.0, 1.0);
+    let d = div().h_full().w(relative(f)).bg(color).rounded_l(r);
+    if f > 0.995 { d.rounded_r(r) } else { d }
 }

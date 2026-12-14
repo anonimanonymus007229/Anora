@@ -60,6 +60,10 @@ pub struct LyricView {
     user_pending: (f32, f64),
     wheel_at: f64,
     widths: HashMap<(String, u32), f32>,
+    /// Each line's background vocal: shown or not, and when that last changed.
+    backgrounds: HashMap<usize, (bool, f64)>,
+    /// The background vocals' measured heights, for opening them smoothly.
+    bg_heights: Rc<RefCell<HashMap<usize, f32>>>,
 }
 
 impl Default for LyricView {
@@ -78,6 +82,8 @@ impl Default for LyricView {
             user_pending: (0.0, 0.0),
             wheel_at: f64::NEG_INFINITY,
             widths: HashMap::new(),
+            backgrounds: HashMap::new(),
+            bg_heights: Rc::new(RefCell::new(HashMap::new())),
         }
     }
 }
@@ -90,7 +96,10 @@ impl LyricView {
     /// Whether anything is still moving, so frames must keep coming.
     pub fn animating(&self) -> bool {
         let now = self.now();
-        now - self.changed_at < 1200.0 || self.user_offset != 0.0 || self.user_pending.0 != 0.0
+        now - self.changed_at < 1200.0
+            || self.user_offset != 0.0
+            || self.user_pending.0 != 0.0
+            || self.backgrounds.values().any(|(_, at)| now - at < BG_OPEN_MS + 50.0)
     }
 
     fn width(&mut self, window: &Window, text: &str, size: f32) -> f32 {
@@ -152,6 +161,10 @@ struct Inks {
 }
 
 /// am-lyrics' opacity for a line `distance` lines from the current one.
+/// am-lyrics' background-vocal enter and exit durations.
+const BG_OPEN_MS: f64 = 650.0;
+const BG_CLOSE_MS: f64 = 450.0;
+
 fn step_opacity(distance: usize) -> f32 {
     match distance {
         0 => 1.0,
@@ -304,6 +317,8 @@ impl Sonora {
             view.user_offset = 0.0;
             view.user_pending = (0.0, 0.0);
             view.tops.borrow_mut().0.clear();
+            view.backgrounds.clear();
+            view.bg_heights.borrow_mut().clear();
         }
         let sampled_at = view.epoch_ms(self.position_at);
         let at = if playing && self.drag.is_none() {
@@ -355,7 +370,9 @@ impl Sonora {
         let mut travels: Vec<f32> = Vec::with_capacity(lines.len() + 1);
         for (i, line) in lines.iter().enumerate() {
             let distance = |a: Option<usize>| a.map(|a| a.abs_diff(i)).unwrap_or(i + 1);
-            let target = step_opacity(distance(active));
+            // A line whose singer runs on under the next one stays lit until it ends.
+            let singing = providers::lyrics::singing(lines, i, at as u64, active);
+            let target = if singing { step_opacity(0) } else { step_opacity(distance(active)) };
             let before = step_opacity(distance(previous));
             let mut opacity = if inks.flat { 1.0 } else { before + (target - before) * fade };
             if scrolling && Some(i) != active && !inks.flat {
@@ -373,15 +390,47 @@ impl Sonora {
                     }
                 }
             }
-            let is_active = Some(i) == active;
-            let was_active = Some(i) == previous && since < 1000.0;
+            let is_active = singing;
+            // Fading back: the line just handed over, or one that ran on under
+            // the next and has now finished.
+            let ended_ago = providers::lyrics::line_end_ms(line).map(|e| at - e as f64).filter(|d| *d >= 0.0 && *d < 1000.0);
+            let ran_on = active.is_some_and(|a| a > i) && lines.get(i + 1).zip(providers::lyrics::line_end_ms(line)).is_some_and(|(n, e)| e > n.time_ms);
+            let leaving = if singing {
+                None
+            } else if ran_on {
+                ended_ago
+            } else if Some(i) == previous && since < 1000.0 {
+                Some(since)
+            } else {
+                None
+            };
             let row = if line.is_gap() {
                 gap_row(i, line, lines.get(i + 1).map(|n| n.time_ms), is_active, at, m, inks)
             } else {
-                let lead = self.line_words(line, is_active, was_active.then_some(since), at, m.size, 1.0, inks, window);
-                // Background vocals are always laid out (am-lyrics' `.background-text` is
-                // `display: block`), so the lines never jump as they come and go.
-                let background = line.background.as_ref().map(|b| {
+                let lead = self.line_words(line, is_active, leaving, at, m.size, 1.0, inks, window);
+                // Background vocals open when their line comes up and close once
+                // sung (am-lyrics' `bg-expanded`): the current line's always, and a
+                // line still being sung's until its adlib ends.
+                let bg_open = line.background.as_ref().is_some_and(|b| {
+                    Some(i) == active || (singing && providers::lyrics::line_end_ms(b).is_some_and(|e| at < e as f64))
+                });
+                let bg_t = {
+                    let view = &mut self.lyric_view;
+                    let entry = view.backgrounds.entry(i).or_insert((false, f64::NEG_INFINITY));
+                    if entry.0 != bg_open {
+                        // Turning round mid-way starts from where it had got to.
+                        let dur = if bg_open { BG_OPEN_MS } else { BG_CLOSE_MS };
+                        let done = if entry.1.is_finite() { ((now - entry.1) / if entry.0 { BG_OPEN_MS } else { BG_CLOSE_MS }).clamp(0.0, 1.0) } else { 1.0 };
+                        *entry = (bg_open, now - (1.0 - done) * dur);
+                    }
+                    let dur = if entry.0 { BG_OPEN_MS } else { BG_CLOSE_MS };
+                    let f = if entry.1.is_finite() { ((now - entry.1) / dur).clamp(0.0, 1.0) as f32 } else { 1.0 };
+                    let eased = 1.0 - (1.0 - f).powi(4);
+                    if entry.0 { eased } else { 1.0 - eased }
+                };
+                let bg_height = self.lyric_view.bg_heights.borrow().get(&i).copied().unwrap_or(m.size * m.background * 1.4);
+                let bg_sink = self.lyric_view.bg_heights.clone();
+                let background = line.background.as_ref().filter(|_| bg_t > 0.0).map(|b| {
                     let bg_inks = Inks { primary: blend(inks.primary, rgb_hex(0x888888), 0.5), unsung: blend(inks.unsung, rgb_hex(0x888888), 0.5), line: blend(inks.line, rgb_hex(0x888888), 0.5), ..inks };
                     // Adlibs sit on their singer's side: a duet partner's line on
                     // the right takes its background vocals with it.
@@ -392,7 +441,22 @@ impl Sonora {
                         aligned = LyricLine { alignment: line.alignment, ..(**b).clone() };
                         &aligned
                     };
-                    div().child(self.line_words(b, is_active, was_active.then_some(since), at, m.size * m.background, 1.1, bg_inks, window))
+                    let words = self.line_words(b, is_active, leaving, at, m.size * m.background, 1.1, bg_inks, window);
+                    // The height opens with it, so the lines below make room smoothly.
+                    div()
+                        .h(px(bg_height * bg_t))
+                        .overflow_hidden()
+                        .child(
+                            div()
+                                .opacity(bg_t)
+                                .mt(px(6.0 * (1.0 - bg_t)))
+                                .child(words)
+                                .on_children_prepainted(move |bounds, _, _| {
+                                    if let Some(b) = bounds.first() {
+                                        bg_sink.borrow_mut().insert(i, f32::from(b.size.height));
+                                    }
+                                }),
+                        )
                 });
                 let t = line.time_ms as f64 / 1000.0;
                 div()

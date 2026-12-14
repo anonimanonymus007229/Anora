@@ -325,6 +325,11 @@ impl Sonora {
             ("left", false, false, true) | ("[", true, false, false) => self.go_back(cx),
             ("right", false, false, true) | ("]", true, false, false) => self.go_forward(cx),
             (",", true, false, false) => self.navigate(Route::Settings, cx),
+            // The whole window fullscreen and back, from any page or the player.
+            ("f11", false, false, false) => {
+                window.toggle_fullscreen();
+                cx.notify();
+            }
             // Ctrl + (with or without Shift, main row or keypad), Ctrl −, Ctrl 0.
             ("=" | "+", true, _, false) => self.zoom(1, window, cx),
             ("-" | "_", true, _, false) => self.zoom(-1, window, cx),
