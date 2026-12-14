@@ -12,7 +12,32 @@ use super::widgets::*;
 use crate::app::{Sonora, Knob};
 use crate::theme::{TypeExt as _, size, ty};
 
+// Settings search: while a query is set, `row` keeps only the rows whose
+// title or description has it, and `group` drops groups left empty. Rows are
+// built before their group, so a count since the last group says how many
+// of its rows were kept.
+thread_local! {
+    static QUERY: std::cell::RefCell<String> = const { std::cell::RefCell::new(String::new()) };
+    static KEPT: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    static SECTION_KEPT: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+fn searching() -> bool {
+    QUERY.with(|q| !q.borrow().is_empty())
+}
+
+fn fold(s: &str) -> String {
+    providers::youtube::fold_title(s)
+}
+
 fn group(app: &Sonora, title: &str, rows: Vec<AnyElement>) -> AnyElement {
+    if searching() {
+        let kept = KEPT.with(|k| k.replace(0));
+        if kept == 0 {
+            return div().into_any_element();
+        }
+        SECTION_KEPT.with(|s| s.set(s.get() + kept));
+    }
     let p = app.palette;
     div()
         .flex()
@@ -24,6 +49,16 @@ fn group(app: &Sonora, title: &str, rows: Vec<AnyElement>) -> AnyElement {
 }
 
 fn row(app: &Sonora, title: &str, detail: &str, control: AnyElement) -> AnyElement {
+    if searching() {
+        let hit = QUERY.with(|q| {
+            let q = q.borrow();
+            q.split_whitespace().all(|w| fold(title).contains(w) || fold(detail).contains(w))
+        });
+        if !hit {
+            return div().into_any_element();
+        }
+        KEPT.with(|k| k.set(k.get() + 1));
+    }
     let p = app.palette;
     div()
         .flex()
@@ -66,6 +101,32 @@ impl Sonora {
         };
         let p = self.palette;
         let Some(section) = section else {
+            let search = self.fields.get("settings_search").map(|f| {
+                div()
+                    .pb(px(14.0))
+                    .w(px(320.0))
+                    .child(
+                        Input::new(f)
+                            .prefix(svg_icon("search", 13.0, p.secondary))
+                            .cleanable(true)
+                            .h(px(32.0))
+                            .rounded(px(1000.0))
+                            .ty(ty::BODY)
+                            .border_color(p.search_border)
+                            .bg(p.page_bg),
+                    )
+            });
+            let query = fold(self.field_value("settings_search", cx).trim());
+            if !query.is_empty() {
+                return div()
+                    .flex()
+                    .flex_col()
+                    .max_w(px(760.0))
+                    .child(page_title(self, "Settings"))
+                    .children(search)
+                    .children(self.settings_search_results(&query, cx))
+                    .into_any_element();
+            }
             // The index: one row per page, as the web settings home.
             let rows: Vec<AnyElement> = crate::app::settings_sections()
                 .into_iter()
@@ -102,22 +163,9 @@ impl Sonora {
                         .into_any_element()
                 })
                 .collect();
-            return div().flex().flex_col().max_w(px(720.0)).child(page_title(self, "Settings")).children(rows).into_any_element();
+            return div().flex().flex_col().max_w(px(720.0)).child(page_title(self, "Settings")).children(search).children(rows).into_any_element();
         };
-        let body = match section {
-            SettingsSection::Account => self.settings_account(cx),
-            SettingsSection::Playback => self.settings_playback(cx),
-            SettingsSection::Equalizer => self.settings_equalizer(cx),
-            SettingsSection::Content => self.settings_content(cx),
-            SettingsSection::Appearance => self.settings_appearance(cx),
-            SettingsSection::Library => self.settings_library(cx),
-            SettingsSection::Downloads => self.settings_downloads(cx),
-            SettingsSection::Modules => self.settings_modules(cx),
-            SettingsSection::Scrobbling => self.settings_scrobbling(cx),
-            SettingsSection::Discord => self.settings_discord(cx),
-            SettingsSection::ListenTogether => self.settings_listen_together(cx),
-            SettingsSection::Desktop => self.settings_desktop(cx),
-        };
+        let body = self.settings_section_body(section, cx);
         div()
             .flex()
             .flex_col()
@@ -142,6 +190,67 @@ impl Sonora {
             .child(page_title(self, section.title()).pt(px(6.0)))
             .children(body)
             .into_any_element()
+    }
+
+    /// Every page's rows that match, under each page's name (which opens it).
+    fn settings_search_results(&mut self, query: &str, cx: &mut Context<Self>) -> Vec<AnyElement> {
+        let p = self.palette;
+        let mut out = Vec::new();
+        for (i, section) in crate::app::settings_sections().into_iter().enumerate() {
+            QUERY.with(|q| *q.borrow_mut() = query.to_string());
+            KEPT.with(|k| k.set(0));
+            SECTION_KEPT.with(|s| s.set(0));
+            // A page whose name matches shows whole.
+            let whole = fold(section.title()).contains(query);
+            if whole {
+                QUERY.with(|q| q.borrow_mut().clear());
+            }
+            let body = self.settings_section_body(section, cx);
+            let kept = SECTION_KEPT.with(|s| s.get());
+            QUERY.with(|q| q.borrow_mut().clear());
+            if !whole && kept == 0 {
+                continue;
+            }
+            out.push(
+                div()
+                    .id(("settings-hit", i))
+                    .flex()
+                    .items_center()
+                    .gap(px(6.0))
+                    .pt(px(8.0))
+                    .pb(px(10.0))
+                    .ty(ty::TITLE_2_EMPHASIZED)
+                    .text_color(p.primary)
+                    .cursor_pointer()
+                    .hover(|s| s.opacity(0.75))
+                    .child(section.title())
+                    .child(svg_icon("chevron-right", 14.0, p.tertiary))
+                    .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| this.navigate(Route::SettingsPage { section }, cx)))
+                    .into_any_element(),
+            );
+            out.extend(body);
+        }
+        if out.is_empty() {
+            out.push(div().pt(px(24.0)).ty(ty::BODY).text_color(p.secondary).child("No settings match your search.").into_any_element());
+        }
+        out
+    }
+
+    fn settings_section_body(&mut self, section: SettingsSection, cx: &mut Context<Self>) -> Vec<AnyElement> {
+        match section {
+            SettingsSection::Account => self.settings_account(cx),
+            SettingsSection::Playback => self.settings_playback(cx),
+            SettingsSection::Equalizer => self.settings_equalizer(cx),
+            SettingsSection::Content => self.settings_content(cx),
+            SettingsSection::Appearance => self.settings_appearance(cx),
+            SettingsSection::Library => self.settings_library(cx),
+            SettingsSection::Downloads => self.settings_downloads(cx),
+            SettingsSection::Modules => self.settings_modules(cx),
+            SettingsSection::Scrobbling => self.settings_scrobbling(cx),
+            SettingsSection::Discord => self.settings_discord(cx),
+            SettingsSection::ListenTogether => self.settings_listen_together(cx),
+            SettingsSection::Desktop => self.settings_desktop(cx),
+        }
     }
 
     fn settings_account(&mut self, cx: &mut Context<Self>) -> Vec<AnyElement> {
@@ -801,13 +910,32 @@ impl Sonora {
     fn settings_desktop(&mut self, cx: &mut Context<Self>) -> Vec<AnyElement> {
         let dir = storage::data_dir();
         let open_dir = dir.clone();
-        vec![group(self, "Desktop", vec![
+        let d = &self.settings.desktop;
+        let tray = cfg!(windows);
+        let mut window_rows = Vec::new();
+        if tray {
+            window_rows.push(row(
+                self,
+                "Minimize to tray on close",
+                "Closing the window keeps Sonora playing in the notification area. Right-click its icon and choose Exit Sonora to quit.",
+                switch("close-to-tray", d.close_to_tray, self, |a, on, cx| a.update_settings(cx, |s| s.desktop.close_to_tray = on), cx),
+            ));
+            window_rows.push(row(
+                self,
+                "Start in the tray",
+                "Sonora opens hidden in the notification area. Needs Minimize to tray on close.",
+                switch("start-minimized", d.start_minimized, self, |a, on, cx| a.update_settings(cx, |s| s.desktop.start_minimized = on), cx),
+            ));
+        }
+        let window_group = (!window_rows.is_empty()).then(|| group(self, "Window", window_rows));
+        window_group.into_iter().chain([group(self, "Desktop", vec![
             row(self, "Data folder", &dir.to_string_lossy(), pill_button("data-open", Some("folder-open"), "Open", false, self, move |_, _, _| {
                 let _ = crate::services::open_url(&open_dir.to_string_lossy());
             }, cx).into_any_element()),
             row(self, "Setup guide", "Walk through the extension, sign-in and Last.fm again", pill_button("onb-again", None, "Show", false, self, |a, _, cx| a.onboarding_settings_row_action(cx), cx).into_any_element()),
             row(self, "Debug", "Engine and connection details", pill_button("debug", None, "Open", false, self, |a, _, cx| a.navigate(Route::Debug, cx), cx).into_any_element()),
-        ])]
+        ])])
+        .collect()
     }
 }
 

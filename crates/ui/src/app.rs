@@ -210,6 +210,11 @@ pub struct Sonora {
     pub toasts: Vec<(bool, String)>,
     /// A newer release, offered bottom left.
     pub update: Option<UpdateOffer>,
+    /// The notification-area icon (Windows).
+    pub tray: Option<crate::tray::Tray>,
+    pub window_ref: crate::tray::WindowRef,
+    /// Exit Sonora was chosen: the window really closes.
+    pub quitting: bool,
     /// The version "Later" was chosen for, not offered again this run.
     pub update_dismissed: Option<String>,
     pub last_presence_publish: u64,
@@ -269,7 +274,11 @@ impl Sonora {
     pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
         let dir = storage::data_dir();
         let store = SettingsStore::new(&dir);
-        let settings = store.load();
+        let mut settings = store.load();
+        // SONORA_DEV_CLOSE_TO_TRAY=1: the tray behaviour on for a test run (not saved).
+        if std::env::var_os("SONORA_DEV_CLOSE_TO_TRAY").is_some() {
+            settings.desktop.close_to_tray = true;
+        }
         // SONORA_DEV_ZOOM=1.5: a zoom for screenshots, not saved.
         let dev_zoom = std::env::var("SONORA_DEV_ZOOM").ok().and_then(|z| z.parse::<f32>().ok());
         window.set_zoom(dev_zoom.unwrap_or(settings.appearance.zoom()));
@@ -304,9 +313,10 @@ impl Sonora {
             ("region", "Region, e.g. US"),
             ("sleep_custom", "Minutes (5–240)"),
             ("list_search", "Search songs"),
+            ("settings_search", "Search settings"),
         ] {
             let input = cx.new(|cx| InputState::new(window, cx).placeholder(placeholder));
-            if key == "list_search" {
+            if key == "list_search" || key == "settings_search" {
                 // The list filters as you type.
                 subs.push(cx.subscribe_in(&input, window, |_, _, ev: &InputEvent, _, cx| {
                     if matches!(ev, InputEvent::Change) {
@@ -383,6 +393,9 @@ impl Sonora {
             toasts: Vec::new(),
             update: None,
             update_dismissed: None,
+            tray: None,
+            window_ref: crate::tray::WindowRef::of(window),
+            quitting: false,
             last_presence_publish: 0,
             dialog: None,
             lyric_view: Default::default(),
@@ -451,6 +464,21 @@ impl Sonora {
             })
             .detach();
         }
+        // `SONORA_DEV_ROUTE=settings-search` + `SONORA_DEV_SETTINGS_SEARCH=<words>`.
+        if std::env::var("SONORA_DEV_ROUTE").as_deref() == Ok("settings-search") {
+            let words = std::env::var("SONORA_DEV_SETTINGS_SEARCH").unwrap_or_default();
+            cx.spawn_in(window, async move |this, cx| {
+                cx.background_executor().timer(std::time::Duration::from_secs(3)).await;
+                let _ = this.update_in(cx, |this, window, cx| {
+                    this.navigate(Route::Settings, cx);
+                    if let Some(f) = this.fields.get("settings_search") {
+                        f.update(cx, |s, cx| s.set_value(words, window, cx));
+                    }
+                    cx.notify();
+                });
+            })
+            .detach();
+        }
         if std::env::var("SONORA_DEV_ROUTE").as_deref() == Ok("local") {
             let words = std::env::var("SONORA_DEV_LIST_SEARCH").ok();
             cx.spawn_in(window, async move |this, cx| {
@@ -504,6 +532,7 @@ impl Sonora {
         app.ensure_page(cx);
         app.start_ticker(cx);
         app.start_update_checks(cx);
+        app.start_tray(window, cx);
         window.focus(&app.focus, cx);
         app
     }
@@ -570,6 +599,88 @@ impl Sonora {
         for (error, text) in self.toasts.drain(..) {
             let note = if error { Notification::error(text) } else { Notification::info(text) };
             window.push_notification(note, cx);
+        }
+    }
+
+    // ---- tray -------------------------------------------------------------------------
+
+    fn start_tray(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        match crate::tray::Tray::new(&self.tray_state()) {
+            Ok(t) => self.tray = Some(t),
+            Err(e) => log::info!("tray icon: {e:#}"),
+        }
+        // Closing (the title bar's ×, Alt+F4) hides to the tray when that's on.
+        let app = cx.entity().downgrade();
+        window.on_window_should_close(cx, move |_, cx| {
+            app.update(cx, |this, cx| {
+                if this.quitting || this.tray.is_none() || !this.settings.desktop.close_to_tray {
+                    return true;
+                }
+                this.window_ref.hide();
+                cx.notify();
+                false
+            })
+            .unwrap_or(true)
+        });
+        if self.tray.is_some() && self.settings.desktop.close_to_tray && self.settings.desktop.start_minimized {
+            let w = self.window_ref;
+            cx.spawn(async move |_, cx| {
+                cx.background_executor().timer(Duration::from_millis(300)).await;
+                w.hide();
+            })
+            .detach();
+        }
+        cx.spawn(async move |this, cx| loop {
+            cx.background_executor().timer(Duration::from_millis(120)).await;
+            if this.update(cx, |this, cx| this.poll_tray(cx)).is_err() {
+                return;
+            }
+        })
+        .detach();
+    }
+
+    fn tray_state(&self) -> crate::tray::TrayState {
+        let current = self.player.current().map(|e| &e.track);
+        crate::tray::TrayState {
+            now_playing: current.map(|t| format!("{} — {}", t.title, t.artist_line())),
+            playing: self.is_playing(),
+            has_track: current.is_some(),
+            private_session: self.private_session,
+            discord: self.settings.discord.enabled,
+            close_to_tray: self.settings.desktop.close_to_tray,
+        }
+    }
+
+    fn poll_tray(&mut self, cx: &mut Context<Self>) {
+        use crate::tray::TrayAction;
+        let Some(tray) = self.tray.as_ref() else { return };
+        for action in tray.actions() {
+            match action {
+                TrayAction::Show => self.window_ref.show(),
+                TrayAction::PlayPause => self.play_pause(cx),
+                TrayAction::Next => self.next(cx),
+                TrayAction::Previous => self.previous(cx),
+                TrayAction::PrivateSession => {
+                    let on = !self.private_session;
+                    self.set_private_session(on, cx);
+                }
+                TrayAction::Discord => self.update_settings(cx, |s| s.discord.enabled = !s.discord.enabled),
+                TrayAction::CloseToTray => self.update_settings(cx, |s| s.desktop.close_to_tray = !s.desktop.close_to_tray),
+                TrayAction::Settings => {
+                    self.window_ref.show();
+                    self.navigate(Route::SettingsPage { section: state::ui::SettingsSection::Desktop }, cx);
+                }
+                TrayAction::Exit => {
+                    self.quitting = true;
+                    cx.quit();
+                    return;
+                }
+            }
+            cx.notify();
+        }
+        let state = self.tray_state();
+        if let Some(t) = self.tray.as_mut() {
+            t.sync(&state);
         }
     }
 

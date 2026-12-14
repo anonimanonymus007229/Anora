@@ -13,6 +13,7 @@ mod playback;
 mod services;
 mod showcase;
 mod theme;
+mod tray;
 mod updater;
 mod views;
 
@@ -45,6 +46,9 @@ fn init_logging() {
 }
 
 fn main() {
+    if !tray::claim_single_instance() {
+        return;
+    }
     init_logging();
     gpui_kit::application().with_assets(assets::AppAssets).run(|cx| {
         // DM Sans (the web's typeface, frozen at two optical sizes) and SF Pro
