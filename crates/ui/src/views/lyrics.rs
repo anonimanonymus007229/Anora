@@ -314,6 +314,10 @@ impl Sonora {
             view.active = None;
             view.previous = None;
             view.changed_at = f64::NEG_INFINITY;
+            // Nothing of the last song's glide or hand scrolling carries over.
+            view.travel = 0.0;
+            view.user_released = None;
+            view.wheel_at = f64::NEG_INFINITY;
             view.user_offset = 0.0;
             view.user_pending = (0.0, 0.0);
             view.tops.borrow_mut().0.clear();

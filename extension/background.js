@@ -9,6 +9,10 @@
 // hand-off carries it. It pairs by itself: when Sonora is running and this
 // browser isn't paired, it asks the app, and the user allows it there. The
 // six-digit code Sonora shows still works as the manual way.
+//
+// It looks in every half minute. When Sonora wants the current login (it just
+// started, or YouTube stopped accepting its copy), it is sent straight away,
+// so the app signs itself back in instead of showing you signed out.
 
 const api = globalThis.browser ?? globalThis.chrome;
 
@@ -244,10 +248,27 @@ api.cookies.onChanged.addListener(({ cookie }) => {
   debounce = setTimeout(() => push(false), 2000);
 });
 
-api.alarms.create('sonora-sync', { periodInMinutes: 1 });
-/** Pairs by asking when unpaired, then hands the sessions over. */
+api.alarms.create('sonora-sync', { periodInMinutes: 0.5 });
+/**
+ * Pairs by asking when unpaired, then hands the sessions over: at once when
+ * the app asks for them (`wants`), else when they changed or are 15 minutes old.
+ */
 async function wake(force) {
   const s = await settings();
+  if (s.key && !force) {
+    try {
+      const { json } = await call('/hello', { key: s.key });
+      if (json.app === 'sonora' && json.paired === false) {
+        // Sonora forgot this browser (Unpair there): ask again.
+        await api.storage.local.remove('key');
+        s.key = null;
+      } else if (json.wants) {
+        force = true;
+      }
+    } catch {
+      return { ok: false, state: 'offline', error: "Sonora isn't running." };
+    }
+  }
   if (!s.key) {
     const r = await askToPair(false);
     if (!r.ok) return r;

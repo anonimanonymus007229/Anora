@@ -107,7 +107,12 @@ impl Sonora {
                         }
                     }
                     Err(e) if this.accounts.retries < 3 => {
-                        // Usually a dropped request: try again shortly before saying anything.
+                        // Usually a dropped request, or a login the browser has
+                        // since refreshed: ask it for the current one, and try
+                        // again shortly before saying anything.
+                        if this.follows_browser() {
+                            auth::bridge::request_session();
+                        }
                         this.accounts.retries += 1;
                         log::warn!("YouTube Music account check failed (try {}): {e:#}", this.accounts.retries);
                         cx.spawn(async move |this, cx| {
@@ -117,6 +122,9 @@ impl Sonora {
                         .detach();
                         return;
                     }
+                    // The paired browser sends its current login within half a
+                    // minute, and that signs Sonora back in (`SessionRefreshed`).
+                    Err(e) if this.follows_browser() => log::info!("YouTube Music sign-in: {e:#}; waiting for the browser's current login"),
                     Err(e) => this.toast_error(format!("YouTube Music sign-in: {e:#}")),
                 }
                 this.accounts.retries = 0;
@@ -186,7 +194,14 @@ impl Sonora {
     /// Starts the extension bridge, once. A busy port (another Sonora open) only disables it.
     pub fn start_bridge(&mut self) {
         match auth::bridge::Bridge::start() {
-            Ok(b) => self.bridge = Some(b),
+            Ok(b) => {
+                self.bridge = Some(b);
+                // The browser may have refreshed its login since Sonora last
+                // ran: ask for the current one rather than find out it's stale.
+                if auth::bridge::paired() && auth::google::from_browser() {
+                    auth::bridge::request_session();
+                }
+            }
             Err(e) => {
                 log::warn!("extension bridge: {e:#}");
                 self.bridge_error = Some(format!("{e:#}"));
@@ -248,6 +263,11 @@ impl Sonora {
         cx.notify();
     }
 
+    /// Signed in with the browser's login, and a browser is paired to refresh it.
+    fn follows_browser(&self) -> bool {
+        self.bridge.is_some() && auth::bridge::paired() && auth::google::from_browser()
+    }
+
     /// Called from the ticker: acts on what the extension handed over.
     pub fn poll_bridge(&mut self, cx: &mut Context<Self>) {
         let mut events = Vec::new();
@@ -281,6 +301,10 @@ impl Sonora {
                 }
                 auth::bridge::Event::SpotifySignedOut => {
                     self.pages.retain(|k, _| !k.starts_with("Spotify"));
+                    reconnect = true;
+                }
+                auth::bridge::Event::SessionRefreshed => {
+                    log::info!("the browser sent its current login");
                     reconnect = true;
                 }
                 auth::bridge::Event::Problem(msg) => self.toast_error(msg),

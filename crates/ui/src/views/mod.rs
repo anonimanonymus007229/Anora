@@ -17,6 +17,7 @@ pub mod shelf;
 pub mod lyrics;
 pub mod transport;
 pub mod widgets;
+pub mod scrollbar;
 pub mod update;
 
 use gpui_kit::prelude::FluentBuilder as _;
@@ -30,6 +31,12 @@ use widgets::*;
 
 impl Render for Sonora {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        // Keys (Space, F11, Esc…) reach the app only while something in it has
+        // focus: when the focused field goes away (a search folding, the
+        // player closing), the app takes focus back.
+        if window.focused(cx).is_none() {
+            self.focus.focus(window, cx);
+        }
         self.refresh_theme(window, cx);
         self.display_scale = window.scale_factor();
         self.flush_toasts(window, cx);
@@ -109,6 +116,8 @@ impl Render for Sonora {
             .children(self.render_update(cx))
             // The frameless window's drag strip and controls, over everything (web `--z-web-chrome`).
             .child(self.render_title_bar(window))
+            .children(self.render_song_drag(window, cx))
+            .child(self.render_autoscroll(cx))
     }
 }
 
@@ -129,13 +138,20 @@ impl Sonora {
                     window.request_animation_frame();
                 }
                 let tint = self.page_tint.map(|t| t.0);
+                let bar = self.page_scrollbar(window, cx);
                 div()
-                    .id("page")
+                    .relative()
                     .size_full()
-                    .when_some(tint, |d, t| d.bg(t))
-                    .overflow_y_scroll()
-                    .track_scroll(&self.page_scroll)
-                    .child(div().px(px(gutter)).pb(px(size::PILL_HEIGHT + size::PLAYER_BOTTOM + 40.0)).child(page))
+                    .child(
+                        div()
+                            .id("page")
+                            .size_full()
+                            .when_some(tint, |d, t| d.bg(t))
+                            .overflow_y_scroll()
+                            .track_scroll(&self.page_scroll)
+                            .child(div().px(px(gutter)).pb(px(size::PILL_HEIGHT + size::PLAYER_BOTTOM + 40.0)).child(page)),
+                    )
+                    .children(bar)
                     .into_any_element()
             }
             hosts::Part::Sidebar => self.render_sidebar(window, cx),
@@ -335,7 +351,9 @@ impl Sonora {
             ("-" | "_", true, _, false) => self.zoom(-1, window, cx),
             ("0", true, false, false) => self.zoom(0, window, cx),
             ("escape", _, _, _) => {
-                if self.suggestions.is_some() {
+                if self.autoscrolling() {
+                    self.stop_autoscroll(cx);
+                } else if self.suggestions.is_some() {
                     self.suggestions = None;
                 } else if self.nerd_stats_open {
                     self.nerd_stats_open = false;

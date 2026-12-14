@@ -509,6 +509,11 @@ mod tests {
         assert_ne!(song_title_key("Creep (Acoustic)"), song_title_key("Creep"));
         assert_ne!(song_title_key("Creep (Remix)"), song_title_key("Creep"));
         assert_ne!(song_title_key("Creep (Live Video)"), song_title_key("Creep"));
+        // Punctuation is not part of the name.
+        assert_eq!(song_title_key("No Flockin"), song_title_key("No Flockin'"));
+        assert_eq!(song_title_key("Don’t Stop Me Now"), song_title_key("Dont Stop Me Now"));
+        assert_eq!(song_title_key("Mr. Brightside"), song_title_key("Mr Brightside"));
+        assert_ne!(song_title_key("No Flockin (Remix)"), song_title_key("No Flockin'"));
     }
 
     #[test]
@@ -567,7 +572,16 @@ pub fn song_title_key(title: &str) -> String {
     out.push_str(rest);
     let lower = out.to_lowercase();
     let cut = [" feat. ", " feat ", " ft. ", " ft "].iter().filter_map(|m| lower.find(m)).min().unwrap_or(out.len());
-    fold_title(out[..cut].trim()).split_whitespace().collect::<Vec<_>>().join(" ")
+    // Punctuation doesn't tell songs apart: "No Flockin" is "No Flockin'",
+    // "Mr. Brightside" is "Mr Brightside". Apostrophes go; the rest are spaces.
+    fold_title(out[..cut].trim())
+        .chars()
+        .filter(|c| !matches!(c, '\'' | '’' | '‘' | '`' | 'ʼ'))
+        .map(|c| if c.is_alphanumeric() { c } else { ' ' })
+        .collect::<String>()
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
 }
 
 pub fn fold_title(s: &str) -> String {

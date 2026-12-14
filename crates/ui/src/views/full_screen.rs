@@ -522,7 +522,7 @@ impl Sonora {
         }
         let side_column = column.then(|| {
             let body = match panel {
-                FullScreenPanel::Queue => self.render_up_next(cx),
+                FullScreenPanel::Queue => self.render_up_next(window, cx),
                 _ => self.render_lyrics(true, window, cx),
             };
             div()

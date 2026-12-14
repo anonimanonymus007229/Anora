@@ -391,8 +391,13 @@ pub fn track_row(app: &mut Sonora, ctx: &RowContext, i: usize, cx: &mut Context<
                 .icon(Icon::empty().path(icon("ellipsis")))
                 .dropdown_menu(move |menu, _, cx| track_menu(menu, &menu_track, w2.clone(), cx)),
         )
+        // With Up Next open, a song can be dragged into it (see `song_drag`).
+        .on_mouse_down(MouseButton::Left, {
+            let t = t.clone();
+            cx.listener(move |this, ev: &MouseDownEvent, _, _| this.press_song(t.clone(), ev.position))
+        })
         .on_click(cx.listener(move |this, ev: &ClickEvent, _, cx| {
-            if unavailable {
+            if unavailable || this.take_drag_click() {
                 return;
             }
             let _ = ev;

@@ -338,13 +338,21 @@ impl Database {
     }
 
     /// The file's modification time as last scanned, to skip unchanged files.
+    /// None (read it again) when the cover it was given is no longer on disk,
+    /// as after the artwork cache moved or was cleared.
     pub fn local_modified(&self, path: &str) -> Option<i64> {
-        self.conn
+        let (modified, data): (i64, String) = self
+            .conn
             .lock()
-            .query_row("SELECT modified FROM local_tracks WHERE path = ?1", [path], |r| r.get(0))
+            .query_row("SELECT modified, data FROM local_tracks WHERE path = ?1", [path], |r| Ok((r.get(0)?, r.get(1)?)))
             .optional()
             .ok()
-            .flatten()
+            .flatten()?;
+        let art_gone = serde_json::from_str::<LocalTrack>(&data)
+            .ok()
+            .and_then(|t| t.artwork)
+            .is_some_and(|a| !std::path::Path::new(&a).exists());
+        (!art_gone).then_some(modified)
     }
 
     pub fn local_tracks(&self) -> Result<Vec<LocalTrack>> {

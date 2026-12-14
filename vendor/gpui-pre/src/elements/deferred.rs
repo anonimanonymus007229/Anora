@@ -47,7 +47,9 @@ impl Element for Deferred {
         window: &mut Window,
         cx: &mut App,
     ) -> (LayoutId, ()) {
-        let layout_id = self.child.as_mut().unwrap().request_layout(window, cx);
+        let rem = window.deferred_rem_size();
+        let child = self.child.as_mut().unwrap();
+        let layout_id = window.with_rem_size(Some(rem), |window| child.request_layout(window, cx));
         (layout_id, ())
     }
 
@@ -62,7 +64,9 @@ impl Element for Deferred {
     ) {
         let child = self.child.take().unwrap();
         let element_offset = window.element_offset();
-        window.defer_draw(child, element_offset, self.priority, None)
+        // The draw records the em it was queued with; queue it with the overlays' em.
+        let rem = window.deferred_rem_size();
+        window.with_rem_size(Some(rem), |window| window.defer_draw(child, element_offset, self.priority, None))
     }
 
     fn paint(

@@ -1,6 +1,6 @@
 //! The signal chain's pieces, all on interleaved stereo f32:
 //!
-//! - `Equalizer`: ten RBJ peaking biquads plus a pre-amp.
+//! - `Equalizer`: RBJ shelves and peaks in 64-bit, gliding gains, automatic headroom.
 //! - `Resampler`: cubic (Catmull-Rom) interpolation from the source rate to
 //!   the device rate, and varispeed when pitch needn't be kept.
 //! - `TimeStretch`: WSOLA, for playback speed with the pitch kept.
@@ -35,81 +35,245 @@ pub fn soft_limit(x: f32) -> f32 {
 }
 
 // ---- Equalizer -------------------------------------------------------------------------
+//
+// A graphic EQ on the RBJ "Audio EQ Cookbook" filters (the same family as
+// Equalizer APO and EasyEffects), built for clean sound rather than speed:
+//
+// - 64-bit coefficients and state: 32-bit biquads lose precision in the low
+//   bands (31 Hz at 48 kHz) and add noise and error there.
+// - The lowest and highest bands are shelves (all the bass / all the air,
+//   as a graphic EQ's ends are expected to be), the rest are peaks whose
+//   bandwidth matches the spacing to their neighbours.
+// - Gains glide (about 20 ms) and filter state is kept across changes, so
+//   moving a slider or switching presets never clicks.
+// - Automatic headroom: when the boosts would take the signal over 0 dBFS,
+//   the pre-amp comes down just enough, instead of the limiter distorting it.
 
-#[derive(Clone, Copy, Debug, Default)]
-struct Biquad {
-    b0: f32,
-    b1: f32,
-    b2: f32,
-    a1: f32,
-    a2: f32,
-    z: [[f32; 2]; CHANNELS],
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Shape {
+    LowShelf,
+    Peak,
+    HighShelf,
 }
 
-impl Biquad {
-    fn peaking(rate: f32, freq: f32, gain_db: f32, q: f32) -> Self {
-        let a = 10f32.powf(gain_db / 40.0);
-        let w0 = 2.0 * std::f32::consts::PI * (freq / rate).min(0.49);
-        let alpha = w0.sin() / (2.0 * q);
-        let cos = w0.cos();
-        let a0 = 1.0 + alpha / a;
-        Self {
-            b0: (1.0 + alpha * a) / a0,
-            b1: (-2.0 * cos) / a0,
-            b2: (1.0 - alpha * a) / a0,
-            a1: (-2.0 * cos) / a0,
-            a2: (1.0 - alpha / a) / a0,
-            z: [[0.0; 2]; CHANNELS],
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Coeffs {
+    b0: f64,
+    b1: f64,
+    b2: f64,
+    a1: f64,
+    a2: f64,
+}
+
+impl Coeffs {
+    const IDENTITY: Self = Self { b0: 1.0, b1: 0.0, b2: 0.0, a1: 0.0, a2: 0.0 };
+
+    fn design(shape: Shape, rate: f64, freq: f64, gain_db: f64, q: f64) -> Self {
+        if gain_db.abs() < 1e-4 {
+            return Self::IDENTITY;
         }
+        let a = 10f64.powf(gain_db / 40.0);
+        // Kept below Nyquist, where the bilinear transform squeezes everything.
+        let w0 = 2.0 * std::f64::consts::PI * (freq / rate).min(0.45);
+        let (sin, cos) = w0.sin_cos();
+        let alpha = sin / (2.0 * q);
+        let (b0, b1, b2, a0, a1, a2) = match shape {
+            Shape::Peak => (1.0 + alpha * a, -2.0 * cos, 1.0 - alpha * a, 1.0 + alpha / a, -2.0 * cos, 1.0 - alpha / a),
+            Shape::LowShelf => {
+                let k = 2.0 * a.sqrt() * alpha;
+                (
+                    a * ((a + 1.0) - (a - 1.0) * cos + k),
+                    2.0 * a * ((a - 1.0) - (a + 1.0) * cos),
+                    a * ((a + 1.0) - (a - 1.0) * cos - k),
+                    (a + 1.0) + (a - 1.0) * cos + k,
+                    -2.0 * ((a - 1.0) + (a + 1.0) * cos),
+                    (a + 1.0) + (a - 1.0) * cos - k,
+                )
+            }
+            Shape::HighShelf => {
+                let k = 2.0 * a.sqrt() * alpha;
+                (
+                    a * ((a + 1.0) + (a - 1.0) * cos + k),
+                    -2.0 * a * ((a - 1.0) + (a + 1.0) * cos),
+                    a * ((a + 1.0) + (a - 1.0) * cos - k),
+                    (a + 1.0) - (a - 1.0) * cos + k,
+                    2.0 * ((a - 1.0) - (a + 1.0) * cos),
+                    (a + 1.0) - (a - 1.0) * cos - k,
+                )
+            }
+        };
+        Self { b0: b0 / a0, b1: b1 / a0, b2: b2 / a0, a1: a1 / a0, a2: a2 / a0 }
     }
 
+    /// The filter's gain at `freq`, in dB.
+    fn response_db(&self, rate: f64, freq: f64) -> f64 {
+        let w = 2.0 * std::f64::consts::PI * freq / rate;
+        let (s1, c1) = w.sin_cos();
+        let (s2, c2) = (2.0 * w).sin_cos();
+        // H(e^jw) = (b0 + b1 e^-jw + b2 e^-2jw) / (1 + a1 e^-jw + a2 e^-2jw)
+        let (nr, ni) = (self.b0 + self.b1 * c1 + self.b2 * c2, -(self.b1 * s1 + self.b2 * s2));
+        let (dr, di) = (1.0 + self.a1 * c1 + self.a2 * c2, -(self.a1 * s1 + self.a2 * s2));
+        10.0 * ((nr * nr + ni * ni) / (dr * dr + di * di)).log10()
+    }
+}
+
+#[derive(Clone, Copy, Debug)]
+struct Band {
+    shape: Shape,
+    freq: f64,
+    q: f64,
+    gain_db: f64,
+    target_db: f64,
+    c: Coeffs,
+    z: [[f64; 2]; CHANNELS],
+}
+
+impl Band {
     #[inline]
-    fn run(&mut self, ch: usize, x: f32) -> f32 {
+    fn run(&mut self, ch: usize, x: f64) -> f64 {
         // Transposed direct form II.
+        let c = self.c;
         let z = &mut self.z[ch];
-        let y = self.b0 * x + z[0];
-        z[0] = self.b1 * x - self.a1 * y + z[1];
-        z[1] = self.b2 * x - self.a2 * y;
+        let y = c.b0 * x + z[0];
+        z[0] = c.b1 * x - c.a1 * y + z[1];
+        z[1] = c.b2 * x - c.a2 * y;
+        // No denormals in the tail of a silence.
+        if z[0].abs() < 1e-30 {
+            z[0] = 0.0;
+        }
+        if z[1].abs() < 1e-30 {
+            z[1] = 0.0;
+        }
         y
     }
+
+    fn flat(&self) -> bool {
+        self.gain_db == 0.0 && self.target_db == 0.0
+    }
 }
 
+/// Frames between steps of the gain glide.
+const EQ_BLOCK: usize = 32;
+/// The glide's time constant.
+const EQ_GLIDE_SECS: f64 = 0.02;
+
 pub struct Equalizer {
-    rate: f32,
-    bands: Vec<Biquad>,
-    preamp: f32,
+    rate: f64,
+    bands: Vec<Band>,
+    preamp: f64,
+    preamp_target: f64,
+    /// 0 (bypassed) to 1 (on), glided too, so switching it is click-free.
+    mix: f64,
     enabled: bool,
+    /// Frames into the current glide block.
+    block: usize,
 }
 
 impl Equalizer {
     pub fn new(rate: u32) -> Self {
-        Self { rate: rate as f32, bands: Vec::new(), preamp: 1.0, enabled: false }
+        Self { rate: rate as f64, bands: Vec::new(), preamp: 1.0, preamp_target: 1.0, mix: 0.0, enabled: false, block: 0 }
     }
 
-    /// `gains_db` pairs with `freqs`; a flat band is skipped entirely.
+    /// `gains_db` pairs with `freqs`.
     pub fn configure(&mut self, enabled: bool, freqs: &[f32], gains_db: &[f32], preamp_db: f32) {
         self.enabled = enabled;
-        self.preamp = db_to_gain(preamp_db);
-        // Q of ~1.4 gives octave-wide bands that sum smoothly.
-        self.bands = freqs
-            .iter()
-            .zip(gains_db)
-            .filter(|(_, g)| g.abs() > 0.05)
-            .map(|(&f, &g)| Biquad::peaking(self.rate, f, g, 1.41))
-            .collect();
+        let same = self.bands.len() == freqs.len() && self.bands.iter().zip(freqs).all(|(b, &f)| (b.freq - f as f64).abs() < 1e-6);
+        if !same {
+            let n = freqs.len();
+            self.bands = freqs
+                .iter()
+                .enumerate()
+                .map(|(i, &f)| {
+                    let f = f as f64;
+                    let shape = if n >= 3 && i == 0 {
+                        Shape::LowShelf
+                    } else if n >= 3 && i == n - 1 {
+                        Shape::HighShelf
+                    } else {
+                        Shape::Peak
+                    };
+                    // A peak's bandwidth is the spacing to its neighbours (an
+                    // octave gives Q ≈ 1.41); shelves use the Butterworth slope.
+                    let q = match shape {
+                        Shape::Peak => {
+                            let lo = if i > 0 { f / freqs[i - 1] as f64 } else { 2.0 };
+                            let hi = if i + 1 < n { freqs[i + 1] as f64 / f } else { 2.0 };
+                            let octaves = ((lo * hi).sqrt()).log2().clamp(0.1, 4.0);
+                            let k = 2f64.powf(octaves);
+                            k.sqrt() / (k - 1.0)
+                        }
+                        _ => std::f64::consts::FRAC_1_SQRT_2,
+                    };
+                    Band { shape, freq: f, q, gain_db: 0.0, target_db: 0.0, c: Coeffs::IDENTITY, z: [[0.0; 2]; CHANNELS] }
+                })
+                .collect();
+        }
+        for (b, &g) in self.bands.iter_mut().zip(gains_db) {
+            b.target_db = g as f64;
+        }
+        // Headroom: the curve's highest point plus the pre-amp stays at 0 dB.
+        let peak = self.peak_db();
+        let preamp_db = preamp_db as f64;
+        let preamp_db = if preamp_db + peak > 0.0 { -peak } else { preamp_db };
+        self.preamp_target = 10f64.powf(preamp_db / 20.0);
+    }
+
+    /// The highest point of the target curve, in dB (0 when nothing boosts).
+    fn peak_db(&self) -> f64 {
+        let targets: Vec<Coeffs> = self.bands.iter().map(|b| Coeffs::design(b.shape, self.rate, b.freq, b.target_db, b.q)).collect();
+        let top = (self.rate * 0.45).min(20_000.0);
+        (0..=160)
+            .map(|i| 20.0 * (top / 20.0).powf(i as f64 / 160.0))
+            .map(|f| targets.iter().map(|c| c.response_db(self.rate, f)).sum::<f64>())
+            .fold(0.0, f64::max)
+    }
+
+    /// One step of the glide towards the targets.
+    fn glide(&mut self) {
+        let k = 1.0 - (-(EQ_BLOCK as f64) / (self.rate * EQ_GLIDE_SECS)).exp();
+        for b in &mut self.bands {
+            if b.gain_db == b.target_db {
+                continue;
+            }
+            b.gain_db += (b.target_db - b.gain_db) * k;
+            if (b.target_db - b.gain_db).abs() < 0.005 {
+                b.gain_db = b.target_db;
+            }
+            b.c = Coeffs::design(b.shape, self.rate, b.freq, b.gain_db, b.q);
+            if b.flat() {
+                b.c = Coeffs::IDENTITY;
+                b.z = [[0.0; 2]; CHANNELS];
+            }
+        }
+        self.preamp += (self.preamp_target - self.preamp) * k;
+        if (self.preamp_target - self.preamp).abs() < 1e-5 {
+            self.preamp = self.preamp_target;
+        }
+        let want = if self.enabled { 1.0 } else { 0.0 };
+        self.mix += (want - self.mix) * k;
+        if (want - self.mix).abs() < 1e-4 {
+            self.mix = want;
+        }
     }
 
     pub fn process(&mut self, frames: &mut [f32]) {
-        if !self.enabled {
+        if !self.enabled && self.mix == 0.0 {
             return;
         }
         for frame in frames.chunks_exact_mut(CHANNELS) {
+            if self.block == 0 {
+                self.glide();
+            }
+            self.block = (self.block + 1) % EQ_BLOCK;
             for (ch, s) in frame.iter_mut().enumerate() {
-                let mut x = *s * self.preamp;
+                let dry = *s as f64;
+                let mut y = dry * self.preamp;
                 for b in &mut self.bands {
-                    x = b.run(ch, x);
+                    if !b.flat() {
+                        y = b.run(ch, y);
+                    }
                 }
-                *s = x;
+                *s = (dry + (y - dry) * self.mix) as f32;
             }
         }
     }
@@ -364,19 +528,69 @@ mod tests {
         assert!((rms(mid) - rms(&input)).abs() < 0.08, "{} vs {}", rms(mid), rms(&input));
     }
 
+    /// RMS of the second half (after the gain glide has settled).
+    fn settled(x: &[f32]) -> f32 {
+        rms(&x[x.len() / 2..])
+    }
+
+    fn through_eq(freqs: &[f32], gains: &[f32], preamp: f32, hz: f32) -> f32 {
+        let mut eq = Equalizer::new(48_000);
+        eq.configure(true, freqs, gains, preamp);
+        let mut s = sine(48_000, hz, 0.5);
+        let before = settled(&s);
+        eq.process(&mut s);
+        settled(&s) / before
+    }
+
     #[test]
     fn eq_boosts_its_band_only() {
+        // +12 dB at 1 kHz: headroom takes 12 dB off everything, so the band
+        // stays at its level and the rest comes down by 12 dB (a quarter).
+        let at_band = through_eq(&[1000.0], &[12.0], 0.0, 1000.0);
+        let far = through_eq(&[1000.0], &[12.0], 0.0, 60.0);
+        assert!((at_band - 1.0).abs() < 0.05, "{at_band}");
+        assert!((far - 0.25).abs() < 0.03, "{far}");
+    }
+
+    #[test]
+    fn eq_cuts_without_headroom_change() {
+        let at_band = through_eq(&[1000.0], &[-12.0], 0.0, 1000.0);
+        let far = through_eq(&[1000.0], &[-12.0], 0.0, 60.0);
+        assert!((at_band - 0.25).abs() < 0.03, "{at_band}");
+        assert!((far - 1.0).abs() < 0.05, "{far}");
+    }
+
+    #[test]
+    fn eq_shelves_take_the_ends() {
+        let freqs = [31.0, 62.0, 125.0, 250.0, 500.0, 1000.0, 2000.0, 4000.0, 8000.0, 16000.0];
+        let mut cut_lows = [0.0; 10];
+        cut_lows[0] = -12.0;
+        // The 31 Hz shelf takes all the deep bass, not just a bump at 31 Hz.
+        assert!(through_eq(&freqs, &cut_lows, 0.0, 15.0) < 0.45);
+        assert!((through_eq(&freqs, &cut_lows, 0.0, 1000.0) - 1.0).abs() < 0.05);
+    }
+
+    #[test]
+    fn eq_flat_is_transparent() {
+        let freqs = [31.0, 62.0, 125.0, 250.0, 500.0, 1000.0, 2000.0, 4000.0, 8000.0, 16000.0];
+        for hz in [40.0, 440.0, 5000.0] {
+            let g = through_eq(&freqs, &[0.0; 10], 0.0, hz);
+            assert!((g - 1.0).abs() < 1e-3, "{hz}: {g}");
+        }
+    }
+
+    #[test]
+    fn eq_changes_glide_without_jumps() {
         let mut eq = Equalizer::new(48_000);
-        eq.configure(true, &[1000.0], &[12.0], 0.0);
-        let mut at_band = sine(48_000, 1000.0, 0.5);
-        let mut far = sine(48_000, 60.0, 0.5);
-        let (before_band, before_far) = (rms(&at_band), rms(&far));
-        eq.process(&mut at_band);
-        let mut eq2 = Equalizer::new(48_000);
-        eq2.configure(true, &[1000.0], &[12.0], 0.0);
-        eq2.process(&mut far);
-        assert!(rms(&at_band) / before_band > 3.0);
-        assert!((rms(&far) / before_far - 1.0).abs() < 0.1);
+        eq.configure(true, &[1000.0], &[0.0], 0.0);
+        let mut s = sine(48_000, 1000.0, 0.2);
+        let (a, b) = s.split_at_mut(4_800);
+        eq.process(a);
+        eq.configure(true, &[1000.0], &[-12.0], 0.0);
+        eq.process(b);
+        // No sample-to-sample step bigger than the sine's own.
+        let max_step = 2.0 * std::f32::consts::PI * 1000.0 / 48_000.0 * 1.05;
+        assert!(s.windows(4).step_by(2).all(|w| (w[2] - w[0]).abs() <= max_step), "a click");
     }
 
     #[test]

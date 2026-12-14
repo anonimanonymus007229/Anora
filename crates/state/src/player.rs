@@ -227,6 +227,26 @@ impl PlayerState {
         self.queue.splice(at..at, entries);
     }
 
+    /// A song dropped into Up Next before queue index `at` (clamped to after
+    /// the current song). It joins the section it lands in: next to a hand-
+    /// queued song it is hand-queued too, otherwise it takes the following
+    /// row's section (or the one before, at the end). Returns its entry id.
+    pub fn insert_at(&mut self, at: usize, track: Track) -> String {
+        let first = (self.index + 1).max(0) as usize;
+        let at = at.clamp(first, self.queue.len());
+        let prev = (at > first).then(|| &self.queue[at - 1]);
+        let next = self.queue.get(at);
+        let user = prev.is_some_and(|e| e.tier == Tier::User) || next.is_some_and(|e| e.tier == Tier::User);
+        let (tier, source) = match next.or(prev) {
+            Some(n) if !user => (n.tier, n.source.clone()),
+            _ => (Tier::User, None),
+        };
+        let entry = queue::as_entry(track, tier, source);
+        let id = entry.entry_id.clone();
+        self.queue.insert(at, entry);
+        id
+    }
+
     /// Tapping a row in Up Next; returns the index to start.
     pub fn jump_to(&mut self, target: usize) -> Option<usize> {
         if target as isize == self.index {
@@ -435,6 +455,29 @@ mod tests {
 
     fn album() -> QueueSource {
         QueueSource { title: "Album".into(), kind: SourceType::Album, id: None }
+    }
+
+    #[test]
+    fn dropping_a_song_into_up_next() {
+        let mut p = PlayerState::default();
+        p.queue = ["a", "b", "c"].iter().map(|id| queue::as_entry(track(id), Tier::Context, Some(album()))).collect();
+        p.index = 0;
+        // Between two album songs: part of the album run.
+        p.insert_at(2, track("x"));
+        assert_eq!(p.queue[2].track.video_id, "x");
+        assert_eq!(p.queue[2].tier, Tier::Context);
+        // Never before or onto the playing song.
+        p.insert_at(0, track("y"));
+        assert_eq!(p.queue[1].track.video_id, "y");
+        assert_eq!(p.queue[0].track.video_id, "a");
+        // At the very end.
+        let n = p.queue.len();
+        p.insert_at(99, track("z"));
+        assert_eq!(p.queue[n].track.video_id, "z");
+        // Next to a hand-queued song: hand-queued.
+        p.queue[1].tier = Tier::User;
+        p.insert_at(2, track("u"));
+        assert_eq!(p.queue[2].tier, Tier::User);
     }
 
     #[test]

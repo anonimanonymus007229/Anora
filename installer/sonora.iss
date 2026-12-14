@@ -4,7 +4,7 @@
 ; Output: target\installer\Sonora-Setup-<version>.exe
 
 #define AppName "Sonora"
-#define AppVersion "1.1.0"
+#define AppVersion "1.2.0"
 #define AppExe "sonora.exe"
 #define Root ".."
 
@@ -54,6 +54,10 @@ Source: "{#Root}\extension\*"; DestDir: "{app}\extension"; Flags: ignoreversion 
 Name: "{group}\{#AppName}"; Filename: "{app}\{#AppExe}"
 Name: "{group}\Sonora browser extension"; Filename: "{app}\extension"
 Name: "{autodesktop}\{#AppName}"; Filename: "{app}\{#AppExe}"; Tasks: desktopicon
+
+[Registry]
+; "Start with Windows" (set from Sonora's settings) goes with the app.
+Root: HKCU; Subkey: "Software\Microsoft\Windows\CurrentVersion\Run"; ValueType: none; ValueName: "Sonora"; Flags: uninsdeletevalue dontcreatekey
 
 [Run]
 Filename: "{app}\{#AppExe}"; Description: "{cm:LaunchProgram,{#AppName}}"; Flags: nowait postinstall skipifsilent

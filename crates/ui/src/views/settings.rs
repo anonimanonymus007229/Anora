@@ -475,6 +475,12 @@ impl Sonora {
         let transitions = vec![
             row(self, "Crossfade", &format!("{:.0} s — blend the end of one song into the next (0–12 s)", pb.crossfade_sec), div().flex().items_center().gap(px(8.0)).child(crossfade).into_any_element()),
             row(self, "Gapless Playback", "No silence between tracks of an album", switch("gapless", pb.gapless, self, |a, on, cx| a.update_settings(cx, |s| s.playback.gapless = on), cx)),
+            row(self, "Preload Next Song", "Loads the next song while this one plays, so skipping to it starts instantly", switch("preload-next", pb.preload_next, self, |a, on, cx| {
+                a.update_settings(cx, |s| s.playback.preload_next = on);
+                if on {
+                    a.prepare_next(cx);
+                }
+            }, cx)),
             row(self, "Automix", "Beat-matched transitions: tempo and bars are aligned between songs", switch("automix", pb.automix, self, |a, on, cx| a.update_settings(cx, |s| s.playback.automix = on), cx)),
             row(self, "Automix length", "Longest blend", segmented("bars", bars, &pb.automix_bars, self, |a, v, cx| a.update_settings(cx, |s| s.playback.automix_bars = v), cx).into_any_element()),
         ];
@@ -914,6 +920,17 @@ impl Sonora {
         let tray = cfg!(windows);
         let mut window_rows = Vec::new();
         if tray {
+            window_rows.push(row(
+                self,
+                "Start with Windows",
+                "Sonora opens when you sign in to Windows. Pair it with Start in the tray to have it wait in the notification area.",
+                switch("autostart", crate::autostart::enabled(), self, |a, on, cx| {
+                    if !crate::autostart::set(on) {
+                        a.toast("Couldn't change Start with Windows");
+                    }
+                    cx.notify();
+                }, cx),
+            ));
             window_rows.push(row(
                 self,
                 "Minimize to tray on close",

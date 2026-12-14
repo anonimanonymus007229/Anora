@@ -18,11 +18,19 @@
 //!   - or the user types the six-digit code the app shows for five minutes
 //!     (five wrong tries end it).
 //!
+//!   Each browser keeps its own key, so pairing another doesn't unpair the
+//!   first; only Unpair in the app forgets them.
+//! - The app keeps its copy of the browser's login fresh: when it starts, or
+//!   when YouTube stops accepting that copy, it asks for the current one
+//!   (`request_session`), and the extension, which looks in every half
+//!   minute, sends it straight away.
+//!
 //! The server only listens on the loopback interface and reads at most
 //! 64 KiB per request.
 
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{TcpListener, TcpStream};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{Receiver, Sender, channel};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -33,6 +41,10 @@ use storage::Secrets;
 
 pub const PORT: u16 = 43_118;
 const KEY_PAIRING: &str = "bridge.key";
+/// Paired browsers remembered at most.
+const MAX_KEYS: usize = 8;
+/// The app wants the browser's current login sent now.
+static WANT_SESSION: AtomicBool = AtomicBool::new(false);
 const PAIRING_TTL: Duration = Duration::from_secs(5 * 60);
 const MAX_TRIES: u32 = 5;
 const MAX_BODY: usize = 64 * 1024;
@@ -50,6 +62,8 @@ pub enum Event {
     YouTubeSignedOut,
     SpotifySignedIn,
     SpotifySignedOut,
+    /// The login asked for with `request_session` arrived (perhaps unchanged).
+    SessionRefreshed,
     Problem(String),
 }
 
@@ -142,7 +156,7 @@ impl Bridge {
         let mut p = self.pairing.lock().unwrap();
         let Some(r) = p.request.as_mut().filter(|r| r.state == RequestState::Waiting) else { bail!("no browser is asking to pair") };
         let key = hex::encode(crate::random_bytes::<32>());
-        Secrets.set(KEY_PAIRING, &key)?;
+        add_key(&key)?;
         r.state = RequestState::Allowed(key);
         r.at = Instant::now();
         Ok(())
@@ -172,12 +186,36 @@ impl Bridge {
 }
 
 pub fn paired() -> bool {
-    Secrets.get(KEY_PAIRING).is_some()
+    !keys().is_empty()
 }
 
-/// Forgets the extension; it has to pair again.
+/// Forgets every paired browser; each has to pair again.
 pub fn unpair() {
     Secrets.delete(KEY_PAIRING);
+}
+
+/// Asks the paired browsers for their current login, as soon as they look in.
+pub fn request_session() {
+    WANT_SESSION.store(true, Ordering::Relaxed);
+}
+
+/// The paired browsers' keys: a JSON list, or one key as stored before
+/// several browsers could pair.
+fn keys() -> Vec<String> {
+    let Some(stored) = Secrets.get(KEY_PAIRING) else { return Vec::new() };
+    serde_json::from_str::<Vec<String>>(&stored).unwrap_or_else(|_| vec![stored])
+}
+
+/// Adds a browser's key; the oldest go past `MAX_KEYS`.
+fn add_key(key: &str) -> Result<()> {
+    let mut all = keys();
+    all.push(key.to_string());
+    let skip = all.len().saturating_sub(MAX_KEYS);
+    Secrets.set(KEY_PAIRING, &serde_json::to_string(&all[skip..])?)
+}
+
+fn known_key(given: &str) -> bool {
+    keys().iter().fold(false, |found, k| same(k, given) | found)
 }
 
 // ---- HTTP ------------------------------------------------------------------------------
@@ -259,12 +297,12 @@ fn serve(mut stream: TcpStream, pairing: &Mutex<Pairing>, tx: &Sender<Event>) ->
         return respond(&mut stream, 403, &json!({ "error": "only the Sonora browser extension may connect" }));
     }
     let body: Value = serde_json::from_slice(&req.body).unwrap_or(Value::Null);
-    let authorised = || match (Secrets.get(KEY_PAIRING), req.bearer.as_deref()) {
-        (Some(key), Some(given)) => same(&key, given),
-        _ => false,
-    };
+    let authorised = || req.bearer.as_deref().is_some_and(known_key);
     match (req.method.as_str(), req.path.as_str()) {
-        ("GET", "/hello") => respond(&mut stream, 200, &json!({ "app": "sonora", "paired": authorised() })),
+        ("GET", "/hello") => {
+            let paired = authorised();
+            respond(&mut stream, 200, &json!({ "app": "sonora", "paired": paired, "wants": paired && WANT_SESSION.load(Ordering::Relaxed) }))
+        }
         ("POST", "/pair") => {
             let given = body["code"].as_str().unwrap_or_default().trim().to_string();
             let mut p = pairing.lock().unwrap();
@@ -284,7 +322,7 @@ fn serve(mut stream: TcpStream, pairing: &Mutex<Pairing>, tx: &Sender<Event>) ->
             p.request = None;
             drop(p);
             let key = hex::encode(crate::random_bytes::<32>());
-            Secrets.set(KEY_PAIRING, &key)?;
+            add_key(&key)?;
             let _ = tx.send(Event::Paired);
             respond(&mut stream, 200, &json!({ "key": key }))
         }
@@ -339,8 +377,12 @@ fn serve(mut stream: TcpStream, pairing: &Mutex<Pairing>, tx: &Sender<Event>) ->
                 return respond(&mut stream, 401, &json!({ "error": "not paired" }));
             }
             let mut result = json!({});
+            let wanted = WANT_SESSION.swap(false, Ordering::Relaxed);
             if let Some(yt) = body.get("youtube") {
                 result["youtube"] = apply_youtube(yt, tx);
+                if wanted && result["youtube"] == "ok" {
+                    let _ = tx.send(Event::SessionRefreshed);
+                }
             }
             if let Some(sp) = body.get("spotify") {
                 result["spotify"] = apply_spotify(sp, tx);
@@ -473,6 +515,16 @@ mod tests {
         bridge.refuse_request();
         assert!(send(&look).contains("\"state\":\"refused\""));
         assert!(send(&ask).starts_with("HTTP/1.1 403"));
+    }
+
+    #[test]
+    fn keys_from_before_several_browsers_still_count() {
+        // The parse only; the keychain itself isn't touched in tests.
+        let legacy = "ab".repeat(32);
+        let parsed = serde_json::from_str::<Vec<String>>(&legacy).unwrap_or_else(|_| vec![legacy.clone()]);
+        assert_eq!(parsed, vec![legacy]);
+        let list = serde_json::to_string(&["a", "b"]).unwrap();
+        assert_eq!(serde_json::from_str::<Vec<String>>(&list).unwrap(), vec!["a", "b"]);
     }
 
     #[test]

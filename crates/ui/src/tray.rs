@@ -21,6 +21,10 @@ impl WindowRef {
         Self(0)
     }
 
+    pub fn hwnd(self) -> isize {
+        self.0
+    }
+
     pub fn hide(self) {
         #[cfg(windows)]
         if self.0 != 0 {

@@ -466,7 +466,7 @@ impl Sonora {
             window.request_animation_frame();
         }
         let body = match panel {
-            SidePanel::UpNext => self.render_up_next(cx),
+            SidePanel::UpNext => self.render_up_next(window, cx),
             SidePanel::Lyrics => self.render_lyrics(false, window, cx),
         };
         div()
@@ -489,7 +489,11 @@ impl Sonora {
 
     /// Apple's Up Next (web `UpNext`) over the three-tier queue: what's
     /// next, then AutoPlay's section.
-    pub fn render_up_next(&mut self, cx: &mut Context<Self>) -> AnyElement {
+    pub fn render_up_next(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+        if self.queue_gap.moving() || self.queue_inserted.as_ref().is_some_and(|(_, at)| at.elapsed().as_secs_f32() < 0.5) {
+            window.request_animation_frame();
+        }
+        self.queue_layout.borrow_mut().rows.clear();
         let p = self.palette;
         let index = self.player.index;
         let autoplay = self.player.autoplay;
@@ -631,11 +635,41 @@ impl Sonora {
                     );
                     rows.push(div().mx(px(10.0)).mb(px(8.0)).ty(ty::CALLOUT).text_color(p.secondary).child("Similar music, from YouTube Music’s radio.").into_any_element());
                 }
-                rows.push(self.queue_row(*i, e, cx));
+                // A song dragged in opens a gap where it would land.
+                let gap = self.queue_gap.height_before(*i);
+                if gap > 0.0 {
+                    rows.push(div().h(px(gap)).flex_none().into_any_element());
+                }
+                let row = self.queue_row(*i, e, cx);
+                // The song just dropped in slides into its place.
+                let landed = self.queue_inserted.as_ref().filter(|(id, at)| *id == e.entry_id && at.elapsed().as_secs_f32() < 0.5).map(|(_, at)| *at);
+                rows.push(match landed {
+                    Some(at) => div()
+                        .child(row)
+                        .with_animation(SharedString::from(format!("landed-{at:?}")), Animation::new(crate::motion::ms(320)), |el, t| {
+                            let e = crate::motion::Curve::EaseOut.apply(t);
+                            el.opacity(e).ml(px(24.0 * (1.0 - e)))
+                        })
+                        .into_any_element(),
+                    None => row,
+                });
+            }
+            let end_gap = self.queue_gap.height_before(self.player.queue.len());
+            if end_gap > 0.0 {
+                rows.push(div().h(px(end_gap)).flex_none().into_any_element());
             }
             div().id("upnext").flex_1().min_h_0().overflow_y_scroll().px(px(10.0)).pb(px(120.0)).children(rows).into_any_element()
         };
-        div().size_full().flex().flex_col().child(header).child(body).into_any_element()
+        let layout = self.queue_layout.clone();
+        div()
+            .relative()
+            .size_full()
+            .flex()
+            .flex_col()
+            .child(canvas(move |b, _, _| layout.borrow_mut().area = Some(b), |_, _, _, _| {}).absolute().inset_0())
+            .child(header)
+            .child(body)
+            .into_any_element()
     }
 
     /// A row: 55px, [art] 40px [title] 1fr [right] 40px, gap 12px, radius 6px.
@@ -648,8 +682,11 @@ impl Sonora {
         let dropping = self.queue_drop == Some(i) && self.queue_drag.is_some_and(|f| f != i);
         let dragged = self.queue_drag == Some(i);
         let duration = e.track.duration_sec.map(|d| clock(d as f64)).unwrap_or_default();
+        let layout = self.queue_layout.clone();
         div()
             .id(("queue", i))
+            // Measured for dropping songs between rows.
+            .child(canvas(move |b, _, _| layout.borrow_mut().rows.push((i, b)), |_, _, _, _| {}).absolute().inset_0())
             .group(group.clone())
             .relative()
             .h(px(55.0))

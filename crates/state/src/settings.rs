@@ -166,6 +166,9 @@ pub struct PlaybackSettings {
     pub crossfade_sec: f32,
     /// Gapless between tracks when crossfade and Automix are off.
     pub gapless: bool,
+    /// Load the next song while this one plays, so skipping to it is instant.
+    /// Off: it is only got ready in the last 30 s, for the handover.
+    pub preload_next: bool,
     /// Beat-matched, phrase-aligned blends. Overrides `crossfade_sec`.
     pub automix: bool,
     pub automix_bars: u32,
@@ -196,6 +199,7 @@ impl Default for PlaybackSettings {
             muted: false,
             crossfade_sec: 0.0,
             gapless: true,
+            preload_next: true,
             automix: false,
             automix_bars: 16,
             speed: 1.0,

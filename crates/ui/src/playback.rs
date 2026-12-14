@@ -179,7 +179,8 @@ fn module_stand_in(modules: &[ModuleEntry], track: &Track) -> Option<(ModuleEntr
 /// The song to play for a music video, so lyrics timed to the song line up.
 /// Remembered: a video's song for 30 days, "no song" for a day.
 fn song_for_video(yt: &YouTube, db: &Database, track: &Track) -> Option<Track> {
-    let key = format!("song-for-video:{}", track.video_id);
+    // v2: titles now match without their punctuation, so earlier misses are asked again.
+    let key = format!("song-for-video-v2:{}", track.video_id);
     if let Some(saved) = db.cache_get(&key) {
         return serde_json::from_str::<Option<Track>>(&saved).ok().flatten();
     }
@@ -246,11 +247,23 @@ impl Sonora {
         let seq = self.load_seq;
         self.prepared_next = None;
         self.stats = None;
+        // Until the engine reports this song, it's at its start (see `engine_on_current`).
+        self.player.position_sec = start_sec;
+        self.position_at = Instant::now();
         self.player.status = PlayerStatus::Loading;
         self.player.error = None;
         if !entry.track.playable() && entry.track.local_path.is_none() && !entry.track.video_id.starts_with("module:") {
             self.player.status = PlayerStatus::Error;
             self.player.error = Some("This song isn't available".into());
+            return;
+        }
+        // Skipping to the song already loaded behind this one: hand it over as it is.
+        if start_sec == 0.0 && self.engine.as_ref().is_some_and(|e| e.promote_queued(&entry.entry_id, play)) {
+            log::info!("skipped to the preloaded next song");
+            self.player.status = if play { PlayerStatus::Buffering } else { PlayerStatus::Paused };
+            self.refresh_stats(cx);
+            self.prepare_next(cx);
+            cx.notify();
             return;
         }
         let (yt, db, module, modules) = (self.yt.clone(), self.db.clone(), self.module_for(&entry.track), self.modules.clone());
@@ -322,14 +335,28 @@ impl Sonora {
     /// Resolves the next entry early and queues it for a gapless/crossfaded handover.
     pub fn prepare_next(&mut self, cx: &mut Context<Self>) {
         let Some(engine) = self.engine.clone() else { return };
-        let NextPlan::Index(i) = self.player.plan_next(true) else {
-            engine.queue_next(None);
-            return;
-        };
-        if (i as isize) != self.player.index + 1 {
-            engine.queue_next(None);
+        // Preloading off: only near the end (see `tick_inner`).
+        if !self.settings.playback.preload_next && !self.near_end() {
             return;
         }
+        // What plays when this song ends is queued for a gapless handover;
+        // with repeat-one that's this song again, so the song a skip would go
+        // to is only loaded on standby (preloading on).
+        let following = |plan: NextPlan| match plan {
+            NextPlan::Index(i) if (i as isize) == self.player.index + 1 => Some(i),
+            _ => None,
+        };
+        let (i, standby) = match following(self.player.plan_next(true)) {
+            Some(i) => (i, false),
+            None => match following(self.player.plan_next(false)).filter(|_| self.settings.playback.preload_next) {
+                Some(i) => (i, true),
+                None => {
+                    engine.queue_next(None);
+                    engine.standby(None);
+                    return;
+                }
+            },
+        };
         let Some(entry) = self.player.queue.get(i).cloned() else { return };
         if self.prepared_next.as_deref() == Some(entry.entry_id.as_str()) {
             return;
@@ -347,13 +374,21 @@ impl Sonora {
                     if let Some(song) = r.song.take() {
                         this.swap_in_song(&entry.entry_id, song, cx);
                     }
-                    engine.queue_next(Some(TrackSpec {
+                    log::info!("next song loaded ahead{}", if standby { " (for a skip)" } else { "" });
+                    let spec = TrackSpec {
                         key: entry.entry_id.clone(),
                         media: r.media,
                         start_sec: 0.0,
                         loudness_db: r.loudness_db,
                         duration_hint: r.duration,
-                    }));
+                    };
+                    if standby {
+                        engine.queue_next(None);
+                        engine.standby(Some(spec));
+                    } else {
+                        engine.standby(None);
+                        engine.queue_next(Some(spec));
+                    }
                 }
                 Err(e) => {
                     log::info!("next track not prepared: {e:#}");
@@ -445,6 +480,36 @@ impl Sonora {
 
     pub fn is_playing(&self) -> bool {
         matches!(self.player.status, PlayerStatus::Playing | PlayerStatus::Buffering | PlayerStatus::Loading)
+    }
+
+    /// Presses of the media keys and the taskbar buttons, and what those
+    /// controls show.
+    fn poll_media_controls(&mut self, cx: &mut Context<Self>) {
+        use crate::media_controls::MediaCommand;
+        for command in crate::media_controls::take_commands() {
+            let playing = matches!(self.player.status, PlayerStatus::Playing | PlayerStatus::Buffering | PlayerStatus::Loading);
+            match command {
+                MediaCommand::PlayPause => self.play_pause(cx),
+                MediaCommand::Play if !playing => self.play_pause(cx),
+                MediaCommand::Pause if playing => self.play_pause(cx),
+                MediaCommand::Next => self.next(cx),
+                MediaCommand::Previous => self.previous(cx),
+                MediaCommand::Play | MediaCommand::Pause => {}
+            }
+            cx.notify();
+        }
+        let info = match self.player.now_playing.as_ref().filter(|_| self.player.current().is_some()) {
+            Some(np) => crate::media_controls::MediaInfo {
+                title: np.title.clone(),
+                artist: np.artist.clone(),
+                album: np.album.clone(),
+                cover: np.artwork_url.clone(),
+                playing: matches!(self.player.status, PlayerStatus::Playing | PlayerStatus::Buffering | PlayerStatus::Loading),
+                has_track: true,
+            },
+            None => Default::default(),
+        };
+        self.media_controls.update(info);
     }
 
     pub fn play_pause(&mut self, cx: &mut Context<Self>) {
@@ -567,13 +632,20 @@ impl Sonora {
         if let Some((crate::app::Knob::Seek | crate::app::Knob::FullSeek, v)) = self.drag {
             return v as f64 * self.duration();
         }
-        if self.snapshot.key.is_some() { self.snapshot.position_sec } else { self.player.position_sec }
+        if self.engine_on_current() { self.snapshot.position_sec } else { self.player.position_sec }
+    }
+
+    /// The engine's readings are this song's: right after a song change they
+    /// are still the last one's (its position, its length) for a moment, and
+    /// the lyrics would start from there.
+    fn engine_on_current(&self) -> bool {
+        self.snapshot.key.is_some() && self.snapshot.key.as_deref() == self.player.current().map(|e| e.entry_id.as_str())
     }
 
     pub fn duration(&self) -> f64 {
         self.snapshot
             .duration_sec
-            .filter(|d| *d > 0.0)
+            .filter(|d| *d > 0.0 && self.engine_on_current())
             .or_else(|| self.player.now_playing.as_ref().map(|n| n.duration_sec).filter(|d| *d > 0.0))
             .unwrap_or(0.0)
     }
@@ -586,9 +658,24 @@ impl Sonora {
         crate::views::hosts::meter::slow("playback tick", started.elapsed());
     }
 
+    /// The last 30 s of the song, when the next one is got ready even with
+    /// preloading off.
+    fn near_end(&self) -> bool {
+        let d = self.duration();
+        d > 0.0 && d - self.position() <= 30.0
+    }
+
     fn tick_inner(&mut self, cx: &mut Context<Self>) {
         let t = Instant::now();
+        if !self.settings.playback.preload_next && self.prepared_next.is_none() && self.near_end() {
+            let current = self.player.current().map(|e| e.entry_id.clone());
+            if current.is_some() && self.late_prepared != current {
+                self.late_prepared = current;
+                self.prepare_next(cx);
+            }
+        }
         self.poll_bridge(cx);
+        self.poll_media_controls(cx);
         crate::views::hosts::meter::slow("bridge poll", t.elapsed());
         let Some(engine) = self.engine.clone() else { return };
         let mut changed = false;
@@ -763,6 +850,9 @@ impl Sonora {
                     self.on_track_started(cx);
                     // Stats for the new track arrive with its own resolution; re-resolve cheaply for display.
                     self.refresh_stats(cx);
+                    // The song after this one, loaded ahead too: without it only a
+                    // song started by hand had its follower ready.
+                    self.prepare_next(cx);
                 }
                 if self.sleep.after_track && self.sleep.on_track_ended() {
                     if let Some(e) = &self.engine {

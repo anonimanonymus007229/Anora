@@ -45,3 +45,11 @@ layout viewport shrinks by the zoom, and incoming pointer positions (and
 IME bounds going out) are mapped between the two, so the layout, hit-testing
 and the title bar's drag strip stay right at every size and text is
 rasterised sharp at the new size.
+
+## Overlay em (`src/window.rs`, `src/elements/deferred.rs`)
+
+`Window::set_deferred_rem_scale` scales the em used to lay out and draw
+everything inside `deferred` (gpui-component's menus and popovers are sized
+in rems), so Sonora's context menus are a little larger without growing the
+switches and fields drawn in the window itself. Always taken from the
+window's own em, so nested overlays aren't scaled twice.

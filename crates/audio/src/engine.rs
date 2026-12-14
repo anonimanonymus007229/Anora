@@ -115,6 +115,42 @@ pub enum Transition {
 
 // ---- Deck ------------------------------------------------------------------------------
 
+/// Gapless edges. YouTube's AAC carries no edit list, so the encoder's
+/// priming (about 2,100 samples) and end padding play as silence, and an
+/// album's seamless transitions get a ~50 ms hole. Digital silence this
+/// quiet (−80 dBFS), at most this long, is cut from a track's two ends.
+const EDGE_SILENCE: f32 = 1e-4;
+const EDGE_TRIM_SEC: f64 = 0.05;
+
+/// Frames of `data` (interleaved stereo) below `EDGE_SILENCE` from its start.
+fn silent_lead(data: &[f32]) -> usize {
+    data.chunks_exact(CHANNELS).take_while(|f| f.iter().all(|s| s.abs() < EDGE_SILENCE)).count()
+}
+
+/// Frames below `EDGE_SILENCE` at the end of `data`.
+fn silent_tail(data: &[f32]) -> usize {
+    data.chunks_exact(CHANNELS).rev().take_while(|f| f.iter().all(|s| s.abs() < EDGE_SILENCE)).count()
+}
+
+/// Cuts up to `max` silent frames off the unread end of the ring.
+fn trim_ring_tail(ring: &mut Ring, max: usize) -> usize {
+    let mut cut = 0;
+    while cut < max {
+        let Some(last) = ring.chunks.back_mut() else { break };
+        let unread = &last.data[last.read..];
+        let quiet = silent_tail(unread).min(max - cut);
+        let len = last.data.len() - quiet * CHANNELS;
+        last.data.truncate(len);
+        cut += quiet;
+        if last.data.len() > last.read {
+            break;
+        }
+        ring.chunks.pop_back();
+    }
+    ring.frames -= cut.min(ring.frames);
+    cut
+}
+
 struct Chunk {
     data: Vec<f32>,
     read: usize,
@@ -297,6 +333,8 @@ fn decode(deck: &Deck, spec: &TrackSpec, p: &DeckParams) -> Result<()> {
         let mut sample_buf: Option<SampleBuffer<f32>> = None;
         let (mut stereo, mut cleaned, mut stretched, mut out) = (Vec::new(), Vec::new(), Vec::new(), Vec::new());
         let generation = deck.ring.lock().generation;
+        // From the top: the encoder's priming silence is cut (see EDGE_SILENCE).
+        let mut lead_left = if start <= 0.05 { (EDGE_TRIM_SEC * p.out_rate as f64) as usize } else { 0 };
 
         loop {
             if deck.stop.load(Ordering::Acquire) {
@@ -397,6 +435,17 @@ fn decode(deck: &Deck, spec: &TrackSpec, p: &DeckParams) -> Result<()> {
                 continue;
             }
             let dt = (in_frames as f64 / src_rate as f64) / out_frames as f64;
+            let mut t0 = t0;
+            if lead_left > 0 {
+                let quiet = silent_lead(&out).min(lead_left);
+                lead_left = if quiet < out_frames { 0 } else { lead_left - quiet };
+                out.drain(..quiet * CHANNELS);
+                t0 += quiet as f64 * dt;
+                if out.is_empty() {
+                    continue;
+                }
+            }
+            let out_frames = out.len() / CHANNELS;
 
             // Wait for room, waking for seeks and stops.
             let mut ring = deck.ring.lock();
@@ -427,6 +476,8 @@ fn decode(deck: &Deck, spec: &TrackSpec, p: &DeckParams) -> Result<()> {
             ring.frames += out.len() / CHANNELS;
             ring.chunks.push_back(Chunk { data: out, read: 0, t0, dt: 0.0 });
         }
+        // The encoder's end padding and the flush's zeros (see EDGE_SILENCE).
+        trim_ring_tail(&mut deck.ring.lock(), (EDGE_TRIM_SEC * p.out_rate as f64) as usize);
         return Ok(());
     }
 }
@@ -444,6 +495,9 @@ pub(crate) struct Mixer {
     out_rate: u32,
     current: Option<Arc<Deck>>,
     queued: Option<Arc<Deck>>,
+    /// Loaded ahead for a skip only: never played on its own when the current
+    /// track ends (repeat-one keeps repeating).
+    standby: Option<Arc<Deck>>,
     fade: Option<Fade>,
     /// Decks being faded out or stopped, kept until their threads notice.
     playing: bool,
@@ -465,6 +519,7 @@ impl Mixer {
             out_rate,
             current: None,
             queued: None,
+            standby: None,
             fade: None,
             playing: false,
             volume: 1.0,
@@ -763,11 +818,26 @@ impl Engine {
             if let Some(old) = m.current.replace(deck) {
                 old.halt();
             }
-            if let Some(q) = m.queued.take() {
-                q.halt();
+            for d in [m.queued.take(), m.standby.take()].into_iter().flatten() {
+                d.halt();
             }
             m.buffering = false;
             m.playing = play;
+        });
+    }
+
+    /// Loads `spec` ahead so a skip to it starts at once, without making it
+    /// the track that follows (see `queue_next`). `None` drops it.
+    pub fn standby(&self, spec: Option<TrackSpec>) {
+        let deck = spec.map(|s| {
+            let d = Deck::new(&s, &self.dsp.lock());
+            spawn_decoder(d.clone(), s, self.params());
+            d
+        });
+        self.with(|m| {
+            if let Some(old) = std::mem::replace(&mut m.standby, deck) {
+                old.halt();
+            }
         });
     }
 
@@ -785,6 +855,33 @@ impl Engine {
         });
     }
 
+    /// Makes the queued track the playing one at once (a skip to it), keeping
+    /// what it has already loaded. False if `key` isn't the queued track.
+    pub fn promote_queued(&self, key: &str, play: bool) -> bool {
+        self.with(|m| {
+            let deck = if m.queued.as_ref().is_some_and(|d| d.key == key) {
+                m.queued.take()
+            } else if m.standby.as_ref().is_some_and(|d| d.key == key) {
+                m.standby.take()
+            } else {
+                return false;
+            };
+            for d in [m.queued.take(), m.standby.take()].into_iter().flatten() {
+                d.halt();
+            }
+            if let Some(f) = m.fade.take() {
+                f.incoming.halt();
+            }
+            if let Some(old) = std::mem::replace(&mut m.current, deck) {
+                old.halt();
+            }
+            m.buffering = false;
+            m.playing = play;
+            true
+        })
+        .unwrap_or(false)
+    }
+
     pub fn queued_key(&self) -> Option<String> {
         self.with(|m| m.queued.as_ref().map(|d| d.key.clone())).flatten()
     }
@@ -800,7 +897,7 @@ impl Engine {
     pub fn stop(&self) {
         self.with(|m| {
             m.playing = false;
-            for d in [m.current.take(), m.queued.take(), m.fade.take().map(|f| f.incoming)].into_iter().flatten() {
+            for d in [m.current.take(), m.queued.take(), m.standby.take(), m.fade.take().map(|f| f.incoming)].into_iter().flatten() {
                 d.halt();
             }
         });
@@ -918,6 +1015,26 @@ mod tests {
         assert!((out[100 * 2] - 0.25).abs() < 1e-6);
         assert_eq!(rx.try_recv().unwrap(), Event::Advanced { key: "b".into() });
         assert_eq!(m.current.as_ref().unwrap().key, "b");
+    }
+
+    #[test]
+    fn silent_edges_are_cut_but_sound_is_kept() {
+        let frames = |v: &[f32]| v.iter().flat_map(|x| [*x, *x]).collect::<Vec<f32>>();
+        assert_eq!(silent_lead(&frames(&[0.0, 0.00005, 0.3, 0.0])), 2);
+        assert_eq!(silent_tail(&frames(&[0.3, 0.0, 0.0, 0.0])), 3);
+        // The tail spans two chunks; 0.001 (−60 dB) is sound and stays.
+        let mut ring = Ring { chunks: VecDeque::new(), frames: 6, generation: 0 };
+        ring.chunks.push_back(Chunk { data: frames(&[0.5, 0.001, 0.0]), read: 0, t0: 0.0, dt: 0.0 });
+        ring.chunks.push_back(Chunk { data: frames(&[0.0, 0.0, 0.0]), read: 0, t0: 0.0, dt: 0.0 });
+        assert_eq!(trim_ring_tail(&mut ring, 10), 4);
+        assert_eq!(ring.frames, 2);
+        assert_eq!(ring.chunks.len(), 1);
+        assert_eq!(ring.chunks[0].data, frames(&[0.5, 0.001]));
+        // At most `max` frames go.
+        let mut ring = Ring { chunks: VecDeque::new(), frames: 4, generation: 0 };
+        ring.chunks.push_back(Chunk { data: frames(&[0.5, 0.0, 0.0, 0.0]), read: 0, t0: 0.0, dt: 0.0 });
+        assert_eq!(trim_ring_tail(&mut ring, 2), 2);
+        assert_eq!(ring.chunks[0].data.len(), 2 * CHANNELS);
     }
 
     #[test]

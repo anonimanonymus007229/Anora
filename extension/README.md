@@ -22,7 +22,11 @@ The manual way still works: in Sonora choose **Pair Extension**, **Copy
 Code**, and paste it into the popup.
 
 After that it keeps the app in step on its own: sign in,
-out or switch accounts in the browser and Sonora follows. Signing out inside
+out or switch accounts in the browser and Sonora follows. It looks in every
+half minute, and when Sonora asks for the current login (on start, or when
+YouTube stops accepting the app's copy) it sends it right away, so the app
+never stays signed out while this browser is open. Each browser pairs once:
+pairing another doesn't unpair the first. Signing out inside
 Sonora stops following until you choose **Use Browser Session**.
 
 ## What it sends, and where

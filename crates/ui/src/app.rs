@@ -192,6 +192,8 @@ pub struct Sonora {
     pub stats: Option<StreamStats>,
     pub load_seq: u64,
     pub prepared_next: Option<String>,
+    /// The song whose next one was got ready near its end (preloading off).
+    pub late_prepared: Option<String>,
     /// The queue entry already given a second try after YouTube refused its
     /// stream, so a refusal that sticks moves on instead of looping.
     pub stream_retried: Option<String>,
@@ -213,6 +215,8 @@ pub struct Sonora {
     /// The notification-area icon (Windows).
     pub tray: Option<crate::tray::Tray>,
     pub window_ref: crate::tray::WindowRef,
+    /// Media keys, the system media card and the taskbar preview's buttons.
+    pub media_controls: crate::media_controls::MediaControls,
     /// Exit Sonora was chosen: the window really closes.
     pub quitting: bool,
     /// The version "Later" was chosen for, not offered again this run.
@@ -257,6 +261,18 @@ pub struct Sonora {
     pub volume_version: u32,
     /// Hover state of the seek and volume lines, eased in and out.
     pub hovers: HashMap<&'static str, (bool, std::time::Instant)>,
+    /// Middle-click scrolling in progress.
+    pub autoscroll: Option<crate::autoscroll::AutoScroll>,
+    /// A song being dragged towards Up Next, the gap it would land in, what
+    /// the panel measured, and the song that just landed (for its slide-in).
+    pub song_drag: Option<crate::song_drag::SongDrag>,
+    pub queue_gap: crate::song_drag::QueueGap,
+    pub queue_layout: crate::song_drag::QueueLayoutCell,
+    pub queue_inserted: Option<(String, std::time::Instant)>,
+    /// The click that ends a drag isn't a click on the row.
+    pub drag_swallow_click: bool,
+    /// The pages' scroll bar (see `views::scrollbar`).
+    pub page_bar: crate::views::scrollbar::PageBar,
     volume_hovered: bool,
     _subs: Vec<Subscription>,
 }
@@ -274,6 +290,8 @@ pub fn page_key(route: &Route, scope: &Scope) -> String {
 
 impl Sonora {
     pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
+        // Context menus and popovers a size up from gpui-component's default.
+        window.set_deferred_rem_scale(1.15);
         let dir = storage::data_dir();
         let store = SettingsStore::new(&dir);
         let mut settings = store.load();
@@ -320,9 +338,16 @@ impl Sonora {
             let input = cx.new(|cx| InputState::new(window, cx).placeholder(placeholder));
             if key == "list_search" || key == "settings_search" {
                 // The list filters as you type.
-                subs.push(cx.subscribe_in(&input, window, |_, _, ev: &InputEvent, _, cx| {
-                    if matches!(ev, InputEvent::Change) {
-                        cx.notify();
+                let list = key == "list_search";
+                subs.push(cx.subscribe_in(&input, window, move |this: &mut Sonora, input, ev: &InputEvent, window, cx| {
+                    match ev {
+                        InputEvent::Change => cx.notify(),
+                        // A click elsewhere folds an empty list search away; one
+                        // with words in it stays, so its filter isn't lost.
+                        InputEvent::Blur if list && this.list_search_for.is_some() && input.read(cx).value().trim().is_empty() => {
+                            this.close_list_search(window, cx);
+                        }
+                        _ => {}
                     }
                 }));
             }
@@ -381,6 +406,7 @@ impl Sonora {
             stats: None,
             load_seq: 0,
             prepared_next: None,
+            late_prepared: None,
             stream_retried: None,
             accounts: Accounts::default(),
             bridge: None,
@@ -396,8 +422,16 @@ impl Sonora {
             update: None,
             update_dismissed: None,
             hovers: HashMap::new(),
+            autoscroll: None,
+            song_drag: None,
+            queue_gap: Default::default(),
+            queue_layout: Default::default(),
+            queue_inserted: None,
+            drag_swallow_click: false,
+            page_bar: Default::default(),
             tray: None,
             window_ref: crate::tray::WindowRef::of(window),
+            media_controls: crate::media_controls::MediaControls::install(crate::tray::WindowRef::of(window)),
             quitting: false,
             last_presence_publish: 0,
             dialog: None,
@@ -529,7 +563,12 @@ impl Sonora {
         providers::lyrics::providers::set_spicy_lyrics_key(storage::Secrets.get(crate::services::KEY_SPICY_LYRICS));
         app.connect_modules(cx);
         app.sync_presence_worker();
-        if app.settings.library.scan_on_start && !app.settings.library.folders.is_empty() {
+        // Covers whose cached image is gone (the cache moved, or was cleared)
+        // are read from their files again, even with scanning on start off.
+        let covers_gone = || {
+            app.db.local_tracks().unwrap_or_default().iter().any(|t| t.artwork.as_ref().is_some_and(|a| !std::path::Path::new(a).exists()))
+        };
+        if !app.settings.library.folders.is_empty() && (app.settings.library.scan_on_start || covers_gone()) {
             app.scan_library(cx);
         }
         app.ensure_page(cx);

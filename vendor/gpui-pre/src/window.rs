@@ -1467,6 +1467,7 @@ pub struct Window {
     text_system: Rc<WindowTextSystem>,
     text_rendering_mode: Rc<Cell<TextRenderingMode>>,
     rem_size: Pixels,
+    deferred_rem_scale: f32,
     /// The stack of override values for the window's rem size.
     ///
     /// This is used by `with_rem_size` to allow rendering an element tree with
@@ -2698,6 +2699,7 @@ impl Window {
             text_system,
             text_rendering_mode: cx.text_rendering_mode.clone(),
             rem_size: px(16.),
+            deferred_rem_scale: 1.0,
             rem_size_override_stack: SmallVec::new(),
             viewport_size: content_size,
             layout_engine: Some(TaffyLayoutEngine::new()),
@@ -3888,6 +3890,19 @@ impl Window {
     /// UI to scale, just like zooming a web page.
     pub fn set_rem_size(&mut self, rem_size: impl Into<Pixels>) {
         self.rem_size = rem_size.into();
+    }
+
+    /// Scales the em of everything drawn through `deferred` (menus, popovers)
+    /// against the window's own em, so overlays sized in rems grow without
+    /// the rest of the window.
+    pub fn set_deferred_rem_scale(&mut self, scale: f32) {
+        self.deferred_rem_scale = scale;
+    }
+
+    /// The em deferred overlays are laid out and drawn with: always from the
+    /// window's own em, so an overlay inside another isn't scaled twice.
+    pub(crate) fn deferred_rem_size(&self) -> Pixels {
+        self.rem_size * self.deferred_rem_scale
     }
 
     /// Acquire a globally unique identifier for the given ElementId.
