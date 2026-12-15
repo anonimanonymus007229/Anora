@@ -229,6 +229,12 @@ pub struct Anora {
     pub anora_playlists: Vec<storage::AnoraPlaylist>,
     /// The last year whose Wrapped was opened (the sidebar marks a newer one).
     pub wrapped_seen: Option<i32>,
+    /// The Wrapped story being clicked through: (year, slide).
+    pub wrapped_story: Option<(i32, usize)>,
+    /// Stories watched to the end ("2026", or "2026-so-far" before December 27).
+    pub wrapped_story_done: Vec<String>,
+    /// The year whose sidebar entry was hidden.
+    pub wrapped_hidden: Option<i32>,
     pub lyric_view: crate::views::lyrics::LyricView,
     pub fs: crate::views::full_screen::FullScreenMotion,
     /// The window's separately drawn parts (see `views::hosts`).
@@ -372,6 +378,8 @@ impl Anora {
 
         let anora_playlists = db.anora_playlists().unwrap_or_default();
         let wrapped_seen: Option<i32> = db.session_get("wrapped_seen");
+        let wrapped_story_done: Vec<String> = db.session_get("wrapped_story_done").unwrap_or_default();
+        let wrapped_hidden: Option<i32> = db.session_get("wrapped_hidden");
         let mut app = Self {
             focus: cx.focus_handle(),
             settings,
@@ -446,6 +454,9 @@ impl Anora {
             dialog: None,
             anora_playlists,
             wrapped_seen,
+            wrapped_story: None,
+            wrapped_story_done,
+            wrapped_hidden,
             lyric_view: Default::default(),
             fs: Default::default(),
             hosts: None,
@@ -480,7 +491,7 @@ impl Anora {
             app.onboarding = Some(step);
         }
         app.restore_session();
-        if let Some(year) = storage::wrapped::season(storage::now_secs()).filter(|y| app.wrapped_seen < Some(*y)) {
+        if let Some(year) = storage::wrapped::season(storage::now_secs()).filter(|y| app.wrapped_seen < Some(*y) && app.wrapped_hidden != Some(*y)) {
             app.toast(format!("Your {year} Wrapped is ready: open it from the sidebar"));
         }
         app.start_bridge();

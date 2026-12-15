@@ -72,6 +72,14 @@ impl Anora {
                 .child(div().ty(ty::BODY).text_color(p.secondary).child("Nothing played yet this year. Play some music and your Wrapped fills in as you listen."))
                 .into_any_element();
         }
+        let key = if so_far { format!("{year}-so-far") } else { year.to_string() };
+        if !self.wrapped_story_done.contains(&key) && self.wrapped_story.map(|s| s.0) != Some(year) {
+            self.wrapped_story = Some((year, 0));
+        }
+        if let Some((y, slide)) = self.wrapped_story.filter(|s| s.0 == year) {
+            let _ = y;
+            return self.wrapped_story_view(w, slide, key, cx);
+        }
         let top_tracks: Vec<model::Track> = w.top_songs.iter().map(|s| s.track.clone()).collect();
         let source = Anora::source(&format!("Your Top Songs {year}"), SourceType::Playlist, None);
         let (t1, s1, t2) = (top_tracks.clone(), source.clone(), top_tracks.clone());
@@ -111,7 +119,14 @@ impl Anora {
                             .gap(px(10.0))
                             .pt(px(18.0))
                             .child(hero_button("wrapped-play", "play", "Play Your Top Songs", true, move |a, cx| a.play_list(&t1, 0, s1.clone(), cx), cx))
-                            .child(hero_button("wrapped-save", "list-plus", "Save as Anora Playlist", false, move |a, cx| a.save_wrapped_playlist(year, &t2, cx), cx)),
+                            .child(hero_button("wrapped-save", "list-plus", "Save as Anora Playlist", false, move |a, cx| a.save_wrapped_playlist(year, &t2, cx), cx))
+                            .child(hero_button("wrapped-replay", "repeat-2", "Watch Again", false, move |a, cx| {
+                                a.wrapped_story = Some((year, 0));
+                                cx.notify();
+                            }, cx))
+                            .when(storage::wrapped::season(storage::now_secs()) == Some(year) && self.wrapped_hidden != Some(year), |d| {
+                                d.child(hero_button("wrapped-hide", "x", "Hide from Sidebar", false, move |a, cx| a.set_wrapped_hidden(year, true, cx), cx))
+                            }),
                     ),
             )
             .child(
@@ -319,5 +334,328 @@ impl Anora {
         self.anora_playlists = self.db.anora_playlists().unwrap_or_default();
         self.toast(format!("Saved Top Songs {year} to your Anora playlists"));
         cx.notify();
+    }
+}
+
+// ---- the story: one thing at a time, then the full Wrapped ---------------------------------
+
+#[derive(Clone, Copy, PartialEq)]
+enum Slide {
+    Intro,
+    Minutes,
+    Discovery,
+    TopSong,
+    TopSongs,
+    TopArtist,
+    TopArtists,
+    TopAlbum,
+    Months,
+    Habits,
+    Outro,
+}
+
+fn slides(w: &Wrapped) -> Vec<Slide> {
+    let mut s = vec![Slide::Intro, Slide::Minutes, Slide::Discovery];
+    if !w.top_songs.is_empty() {
+        s.push(Slide::TopSong);
+    }
+    if w.top_songs.len() > 1 {
+        s.push(Slide::TopSongs);
+    }
+    if !w.top_artists.is_empty() {
+        s.push(Slide::TopArtist);
+    }
+    if w.top_artists.len() > 1 {
+        s.push(Slide::TopArtists);
+    }
+    if !w.top_albums.is_empty() {
+        s.push(Slide::TopAlbum);
+    }
+    s.extend([Slide::Months, Slide::Habits, Slide::Outro]);
+    s
+}
+
+/// Each slide's own colours, light to deep.
+fn backdrop(slide: Slide) -> (u32, u32) {
+    match slide {
+        Slide::Intro | Slide::Outro => (0xff4d6d, 0xc8102e),
+        Slide::Minutes => (0x7b2ff7, 0x2a0a6b),
+        Slide::Discovery => (0x00b4d8, 0x03045e),
+        Slide::TopSong => (0xff8a00, 0xc2185b),
+        Slide::TopSongs => (0x1db954, 0x0b3d20),
+        Slide::TopArtist => (0xff4d6d, 0x6a0dad),
+        Slide::TopArtists => (0xf72585, 0x3a0ca3),
+        Slide::TopAlbum => (0xffb703, 0xfb5607),
+        Slide::Months => (0x4cc9f0, 0x3a0ca3),
+        Slide::Habits => (0x06d6a0, 0x118ab2),
+    }
+}
+
+impl Anora {
+    fn wrapped_story_view(&mut self, w: &Wrapped, at: usize, key: String, cx: &mut Context<Self>) -> AnyElement {
+        let list = slides(w);
+        let at = at.min(list.len() - 1);
+        let slide = list[at];
+        let last = at + 1 == list.len();
+        let year = w.year;
+        let white = hsla(0.0, 0.0, 1.0, 1.0);
+        let soft = hsla(0.0, 0.0, 1.0, 0.78);
+        let big = |text: String| div().ty(ty::t(800.0, 54.0, 60.0)).text_color(white).child(text);
+        let huge = |text: String| div().ty(ty::t(800.0, 96.0, 100.0)).text_color(white).child(text);
+        let line = |text: String| div().ty(ty::t(500.0, 20.0, 28.0)).text_color(soft).child(text);
+        let small = |text: String| div().ty(ty::TITLE_3).text_color(soft).child(text);
+        let mut ranked = |rows: Vec<(Option<String>, String, String)>, round: bool, cx: &mut Context<Self>| {
+            let items: Vec<AnyElement> = rows
+                .into_iter()
+                .enumerate()
+                .map(|(i, (image, title, sub))| {
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap(px(16.0))
+                        .child(div().w(px(34.0)).ty(ty::t(800.0, 28.0, 32.0)).text_color(white).child((i + 1).to_string()))
+                        .child(artwork(self, image.as_deref(), 56.0, if round { 28.0 } else { 8.0 }, round, cx))
+                        .child(
+                            div()
+                                .flex()
+                                .flex_col()
+                                .min_w_0()
+                                .child(div().truncate().ty(ty::t(700.0, 20.0, 26.0)).text_color(white).child(title))
+                                .child(div().truncate().ty(ty::BODY).text_color(soft).child(sub)),
+                        )
+                        .into_any_element()
+                })
+                .collect();
+            div().flex().flex_col().gap(px(14.0)).pt(px(12.0)).w(px(460.0)).children(items)
+        };
+
+        let content: AnyElement = match slide {
+            Slide::Intro => div()
+                .flex()
+                .flex_col()
+                .items_center()
+                .gap(px(10.0))
+                .child(img(crate::assets::logo()).size(px(64.0)).rounded(px(14.0)))
+                .child(small(if key.ends_with("so-far") { "Anora Wrapped · so far".into() } else { "Anora Wrapped".into() }))
+                .child(huge(year.to_string()))
+                .child(line("Let's look back at your year in music.".into()))
+                .into_any_element(),
+            Slide::Minutes => div()
+                .flex()
+                .flex_col()
+                .items_center()
+                .gap(px(8.0))
+                .child(line("This year you listened for".into()))
+                .child(huge(thousands(w.minutes)))
+                .child(big("minutes".into()))
+                .child(small(format!("That's about {} hours of music.", thousands(w.minutes / 60))))
+                .into_any_element(),
+            Slide::Discovery => div()
+                .flex()
+                .flex_col()
+                .items_center()
+                .gap(px(8.0))
+                .child(line("You played".into()))
+                .child(huge(thousands(w.songs)))
+                .child(big(format!("different songs by {}", plural(w.artists, "artist"))))
+                .when_some(w.first.clone(), |d, t| d.child(small(format!("It all started with {} by {}.", t.title, t.artist_line()))))
+                .into_any_element(),
+            Slide::TopSong => {
+                let s = &w.top_songs[0];
+                let art = artwork(self, s.track.thumbnail.as_deref(), 240.0, 16.0, false, cx);
+                div()
+                    .flex()
+                    .flex_col()
+                    .items_center()
+                    .gap(px(10.0))
+                    .child(line("Your song of the year".into()))
+                    .child(div().shadow_lg().rounded(px(16.0)).child(art))
+                    .child(big(s.track.title.clone()))
+                    .child(small(format!("{} · you played it {}", s.track.artist_line(), plural(s.plays, "time"))))
+                    .into_any_element()
+            }
+            Slide::TopSongs => {
+                let rows = w.top_songs.iter().take(5).map(|s| (s.track.thumbnail.clone(), s.track.title.clone(), s.track.artist_line())).collect();
+                div().flex().flex_col().items_center().gap(px(6.0)).child(line("Your top songs".into())).child(ranked(rows, false, cx)).into_any_element()
+            }
+            Slide::TopArtist => {
+                let a = &w.top_artists[0];
+                let art = artwork(self, a.image.as_deref(), 240.0, 120.0, true, cx);
+                div()
+                    .flex()
+                    .flex_col()
+                    .items_center()
+                    .gap(px(10.0))
+                    .child(line("The artist you couldn't stop playing".into()))
+                    .child(div().shadow_lg().rounded(px(120.0)).child(art))
+                    .child(big(a.name.clone()))
+                    .child(small(format!("{} minutes together, {}", thousands(a.minutes), plural(a.plays, "play"))))
+                    .into_any_element()
+            }
+            Slide::TopArtists => {
+                let rows = w.top_artists.iter().take(5).map(|a| (a.image.clone(), a.name.clone(), format!("{} minutes", thousands(a.minutes)))).collect();
+                div().flex().flex_col().items_center().gap(px(6.0)).child(line("Your top artists".into())).child(ranked(rows, true, cx)).into_any_element()
+            }
+            Slide::TopAlbum => {
+                let a = &w.top_albums[0];
+                let art = artwork(self, a.image.as_deref(), 240.0, 16.0, false, cx);
+                div()
+                    .flex()
+                    .flex_col()
+                    .items_center()
+                    .gap(px(10.0))
+                    .child(line("Your album of the year".into()))
+                    .child(div().shadow_lg().rounded(px(16.0)).child(art))
+                    .child(big(a.name.clone()))
+                    .child(small(format!("{} · {}", a.artist, plural(a.plays, "play"))))
+                    .into_any_element()
+            }
+            Slide::Months => {
+                let top = w.months.iter().enumerate().max_by_key(|(_, m)| **m).map(|(i, _)| i).unwrap_or(0);
+                let peak = w.months[top].max(1);
+                let bars = w.months.iter().enumerate().map(|(i, m)| {
+                    div()
+                        .flex()
+                        .flex_col()
+                        .items_center()
+                        .justify_end()
+                        .gap(px(6.0))
+                        .w(px(34.0))
+                        .h(px(170.0))
+                        .child(div().w(px(22.0)).h(px(6.0 + 140.0 * (*m as f32 / peak as f32))).rounded(px(5.0)).bg(if i == top { white } else { hsla(0.0, 0.0, 1.0, 0.3) }))
+                        .child(div().ty(ty::CALLOUT_EMPHASIZED).text_color(if i == top { white } else { soft }).child(MONTHS[i]))
+                });
+                div()
+                    .flex()
+                    .flex_col()
+                    .items_center()
+                    .gap(px(10.0))
+                    .child(line("Your biggest month was".into()))
+                    .child(big(MONTH_NAMES[top].into()))
+                    .child(small(format!("{} minutes of music", thousands(w.months[top]))))
+                    .child(div().flex().items_end().gap(px(4.0)).pt(px(16.0)).children(bars))
+                    .into_any_element()
+            }
+            Slide::Habits => div()
+                .flex()
+                .flex_col()
+                .items_center()
+                .gap(px(10.0))
+                .child(line("Music found you on".into()))
+                .child(huge(thousands(w.days)))
+                .child(big(if w.days == 1 { "day".into() } else { "days".into() }))
+                .child(small(format!("Your longest streak: {} in a row.", plural(w.streak, "day"))))
+                .when_some(w.top_day, |d, (m, day, minutes)| d.child(small(format!("Your biggest day was {} {day}, with {} minutes.", MONTH_NAMES[(m - 1) as usize], thousands(minutes)))))
+                .into_any_element(),
+            Slide::Outro => div()
+                .flex()
+                .flex_col()
+                .items_center()
+                .gap(px(10.0))
+                .child(line("That was".into()))
+                .child(huge(format!("your {year}")))
+                .child(line("Thanks for listening with Anora.".into()))
+                .into_any_element(),
+        };
+
+        let (light, deep) = backdrop(slide);
+        let progress = (0..list.len()).map(|i| div().flex_1().h(px(4.0)).rounded(px(2.0)).bg(if i <= at { white } else { hsla(0.0, 0.0, 1.0, 0.3) }));
+        let done_key = key.clone();
+        let advance = move |this: &mut Anora, cx: &mut Context<Anora>| {
+            if last {
+                this.finish_wrapped_story(&done_key, cx);
+            } else {
+                this.wrapped_story = Some((year, at + 1));
+                cx.notify();
+            }
+        };
+        let skip_key = key.clone();
+        div()
+            .id("wrapped-story")
+            .relative()
+            .flex()
+            .flex_col()
+            .mt(px(if super::title_bar::draws_controls() { super::title_bar::CONTROL } else { 20.0 }))
+            .mb(px(90.0))
+            .min_h(px(620.0))
+            .p(px(28.0))
+            .rounded(px(28.0))
+            .overflow_hidden()
+            .cursor_pointer()
+            .bg(linear_gradient(150.0, linear_color_stop(rgb(light), 0.0), linear_color_stop(rgb(deep), 1.0)))
+            .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| advance(this, cx)))
+            .child(div().flex().gap(px(6.0)).children(progress))
+            .child(
+                div()
+                    .flex_1()
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .py(px(30.0))
+                    .child(div().child(content).with_animation(SharedString::from(format!("wrapped-{year}-{at}")), Animation::new(crate::motion::ms(520)), |el, t| {
+                        let e = crate::motion::Curve::EaseOut.apply(t);
+                        el.opacity(e).mt(px(28.0 * (1.0 - e)))
+                    })),
+            )
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .child(
+                        div().w(px(160.0)).when(at > 0, |d| {
+                            d.child(hero_button("wrapped-back", "chevron-left", "Back", false, move |a, cx| {
+                                cx.stop_propagation();
+                                a.wrapped_story = Some((year, at - 1));
+                                cx.notify();
+                            }, cx))
+                        }),
+                    )
+                    .child(div().ty(ty::CALLOUT_EMPHASIZED).text_color(soft).child(if last { "Click to see your full Wrapped" } else { "Click anywhere to continue" }))
+                    .child(div().w(px(160.0)).flex().justify_end().child(if last {
+                        hero_button("wrapped-full", "sparkles", "See It All", true, move |a, cx| {
+                            cx.stop_propagation();
+                            a.finish_wrapped_story(&skip_key, cx);
+                        }, cx)
+                    } else {
+                        hero_button("wrapped-skip", "chevron-right", "Skip", false, move |a, cx| {
+                            cx.stop_propagation();
+                            a.finish_wrapped_story(&skip_key, cx);
+                        }, cx)
+                    })),
+            )
+            .into_any_element()
+    }
+
+    /// The story's end: the full Wrapped from now on (Watch Again replays it).
+    fn finish_wrapped_story(&mut self, key: &str, cx: &mut Context<Self>) {
+        self.wrapped_story = None;
+        if !self.wrapped_story_done.iter().any(|k| k == key) {
+            self.wrapped_story_done.push(key.to_string());
+            let _ = self.db.session_put("wrapped_story_done", &self.wrapped_story_done);
+        }
+        cx.notify();
+    }
+
+    pub fn set_wrapped_hidden(&mut self, year: i32, hidden: bool, cx: &mut Context<Self>) {
+        self.wrapped_hidden = if hidden { Some(year) } else { None };
+        let _ = self.db.session_put("wrapped_hidden", &self.wrapped_hidden);
+        if hidden {
+            self.toast("Wrapped is hidden from the sidebar. Settings › Wrapped brings it back.");
+        }
+        cx.notify();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{slides, Slide};
+    use storage::wrapped::Wrapped;
+
+    #[test]
+    fn the_story_skips_what_isnt_there() {
+        let empty = Wrapped { plays: 3, ..Default::default() };
+        assert_eq!(slides(&empty).len(), 6, "intro, minutes, discovery, months, habits, outro");
+        assert!(slides(&empty).first() == Some(&Slide::Intro) && slides(&empty).last() == Some(&Slide::Outro));
     }
 }
