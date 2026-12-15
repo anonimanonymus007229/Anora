@@ -82,7 +82,7 @@ impl Anora {
                 div()
                     .flex()
                     .gap(px(12.0))
-                    .child(img(crate::assets::logo()).size(px(36.0)).flex_none().rounded(px(8.0)))
+                    .child(img(crate::assets::logo()).size(px(30.0)).flex_none().rounded(px(8.0)))
                     .child(
                         div()
                             .min_w_0()

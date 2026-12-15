@@ -133,7 +133,7 @@ impl Anora {
     }
 
     fn onboarding_welcome(&mut self) -> (String, Vec<AnyElement>) {
-        let logo = img(crate::assets::logo()).size(px(64.0)).into_any_element();
+        let logo = img(crate::assets::logo()).size(px(52.0)).into_any_element();
         (
             "Welcome to Anora".into(),
             vec![

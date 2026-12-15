@@ -187,7 +187,7 @@ impl Anora {
                             .items_center()
                             .gap(px(8.0))
                             .cursor_pointer()
-                            .child(img(crate::assets::logo()).size(px(24.0)).flex_none())
+                            .child(img(crate::assets::logo()).size(px(20.0)).flex_none())
                             .child(div().ty(ty::LOGO).text_color(p.primary).child("Anora"))
                             .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.navigate(Route::Home, cx))),
                     ),
