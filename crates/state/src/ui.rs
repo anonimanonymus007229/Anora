@@ -76,10 +76,11 @@ pub enum SettingsSection {
     Scrobbling,
     Library,
     ListenTogether,
+    Wrapped,
 }
 
 impl SettingsSection {
-    pub const ALL: [SettingsSection; 12] = [
+    pub const ALL: [SettingsSection; 13] = [
         Self::Account,
         Self::Playback,
         Self::Equalizer,
@@ -89,6 +90,7 @@ impl SettingsSection {
         Self::Downloads,
         Self::Modules,
         Self::Scrobbling,
+        Self::Wrapped,
         Self::Discord,
         Self::ListenTogether,
         Self::Desktop,
@@ -108,6 +110,7 @@ impl SettingsSection {
             Self::Scrobbling => "Scrobbling",
             Self::Library => "Local Library",
             Self::ListenTogether => "Listen Together",
+            Self::Wrapped => "Wrapped",
         }
     }
 }
@@ -125,6 +128,10 @@ pub enum Route {
     Library { section: LibrarySection },
     Spotify,
     SpotifyPlaylist { id: String },
+    /// A playlist kept on this computer (`storage` `anora_playlists`).
+    AnoraPlaylist { id: i64 },
+    /// A year in music (`storage::wrapped`).
+    Wrapped { year: i32 },
     Settings,
     SettingsPage { section: SettingsSection },
     Debug,

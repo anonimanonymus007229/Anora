@@ -257,6 +257,17 @@ pub fn track_menu(menu: PopupMenu, track: &Track, app: WeakEntity<Anora>, cx: &A
     } else if track.local_path.is_some() && downloaded {
         m = m.separator().item(item("Remove Download", "trash", track, |a, t, cx| a.remove_download(&t, cx)));
     }
+    // Anora playlists take any song: YouTube Music, Spotify matches, downloads, files.
+    if !track.video_id.starts_with("spotify:") {
+        m = m.separator().item(item("Add to Anora Playlist…", "list-plus", track, |a, t, cx| a.open_add_to_anora_playlist(t, cx)));
+        if let state::ui::Route::AnoraPlaylist { id } = a.route().clone() {
+            let (t, e) = (track.video_id.clone(), app.clone());
+            m = m.item(PopupMenuItem::new("Remove from This Playlist").icon(Icon::empty().path(icon("trash"))).on_click(move |_, _, cx| {
+                let t = t.clone();
+                let _ = e.update(cx, |this, cx| this.remove_from_anora_playlist(id, &t, cx));
+            }));
+        }
+    }
     m = m.separator();
     if let Some(album) = track.album.as_ref().and_then(|al| al.id.clone()) {
         let e = app.clone();

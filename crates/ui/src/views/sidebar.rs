@@ -65,6 +65,14 @@ impl Anora {
             let selected = route.same_section(&target);
             items.push(row(format!("nav-{label}").into(), nav_glyph(icon_name, selected), label.into(), selected, target, cx));
         }
+        // From December 27: the year's Wrapped, in red until it's been opened.
+        if let Some(year) = storage::wrapped::season(storage::now_secs()) {
+            let target = Route::Wrapped { year };
+            let selected = route == target;
+            let fresh = self.wrapped_seen < Some(year);
+            let glyph = svg_icon("sparkles", 18.0, if fresh || selected { p.key } else { p.primary }).into_any_element();
+            items.push(row("nav-wrapped".into(), glyph, format!("{year} Wrapped{}", if fresh { " · New" } else { "" }), selected, target, cx));
+        }
 
         let signed_in = self.accounts.youtube.is_some();
         if signed_in {
@@ -91,6 +99,34 @@ impl Anora {
                 items.push(row(format!("pl-{i}").into(), list_glyph(selected), title, selected, target, cx));
             }
         }
+
+        // Playlists kept on this computer, signed in or not.
+        items.push(header("Anora Playlists").into_any_element());
+        for pl in self.anora_playlists.clone() {
+            let target = Route::AnoraPlaylist { id: pl.id };
+            let selected = route == target;
+            items.push(row(format!("anora-{}", pl.id).into(), list_glyph(selected), pl.name, selected, target, cx));
+        }
+        items.push(
+            div()
+                .id("anora-new")
+                .flex()
+                .flex_none()
+                .items_center()
+                .gap(px(10.0))
+                .h(px(ROW_H))
+                .mb(px(2.0))
+                .px(px(10.0))
+                .rounded(px(ROW_RADIUS))
+                .cursor_pointer()
+                .ty(ty::BODY_REDUCED)
+                .text_color(p.secondary)
+                .hover(move |d| d.bg(p.quinary))
+                .child(div().size(px(24.0)).flex_none().flex().items_center().justify_center().child(svg_icon("plus", 17.0, p.secondary)))
+                .child("New Playlist")
+                .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.open_anora_playlist_name(None, None, cx)))
+                .into_any_element(),
+        );
 
         // Desktop only: music on this computer.
         items.push(header("This Computer").into_any_element());

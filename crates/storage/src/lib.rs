@@ -16,6 +16,8 @@ use rusqlite::{Connection, OptionalExtension, params};
 use serde::{Deserialize, Serialize};
 use state::Settings;
 
+pub mod wrapped;
+
 pub const APP_DIR: &str = "Anora";
 const KEYRING_SERVICE: &str = "app.anora.desktop";
 /// What the app was called before Anora, newest first: its folders and
@@ -265,6 +267,13 @@ pub struct HistoryRow {
     pub played_at: i64,
 }
 
+#[derive(Clone, Debug, PartialEq)]
+pub struct AnoraPlaylist {
+    pub id: i64,
+    pub name: String,
+    pub count: usize,
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct PendingScrobble {
     pub id: i64,
@@ -321,6 +330,19 @@ CREATE TABLE IF NOT EXISTS session (
   key TEXT PRIMARY KEY,
   value TEXT NOT NULL
 );
+CREATE TABLE IF NOT EXISTS anora_playlists (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  name TEXT NOT NULL,
+  created_at INTEGER NOT NULL
+);
+CREATE TABLE IF NOT EXISTS anora_playlist_tracks (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  playlist_id INTEGER NOT NULL REFERENCES anora_playlists(id) ON DELETE CASCADE,
+  video_id TEXT NOT NULL,
+  track TEXT NOT NULL,
+  added_at INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS anora_playlist_tracks_list ON anora_playlist_tracks(playlist_id, id);
 "#;
 
 pub fn now_secs() -> i64 {
@@ -442,6 +464,17 @@ impl Database {
             .collect())
     }
 
+    /// Every play from `from` (inclusive) to `to` (exclusive), oldest first.
+    pub fn history_between(&self, from: i64, to: i64) -> Result<Vec<HistoryRow>> {
+        let conn = self.conn.lock();
+        let mut stmt = conn.prepare("SELECT track, played_at FROM history WHERE played_at >= ?1 AND played_at < ?2 ORDER BY played_at, id")?;
+        let rows = stmt.query_map([from, to], |r| Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)?)))?;
+        Ok(rows
+            .filter_map(|r| r.ok())
+            .filter_map(|(t, at)| Some(HistoryRow { track: serde_json::from_str(&t).ok()?, played_at: at }))
+            .collect())
+    }
+
     pub fn clear_history(&self) -> Result<()> {
         self.conn.lock().execute("DELETE FROM history", [])?;
         Ok(())
@@ -515,6 +548,66 @@ impl Database {
     }
 
     // -- session: the queue and position, restored on the next launch
+
+    // -- Anora playlists: kept on this computer, any song from any source
+
+    /// (id, name, song count), oldest first.
+    pub fn anora_playlists(&self) -> Result<Vec<AnoraPlaylist>> {
+        let conn = self.conn.lock();
+        let mut stmt = conn.prepare(
+            "SELECT p.id, p.name, COUNT(t.id) FROM anora_playlists p LEFT JOIN anora_playlist_tracks t ON t.playlist_id = p.id GROUP BY p.id ORDER BY p.id",
+        )?;
+        let rows = stmt.query_map([], |r| Ok(AnoraPlaylist { id: r.get(0)?, name: r.get(1)?, count: r.get::<_, i64>(2)? as usize }))?;
+        Ok(rows.filter_map(|r| r.ok()).collect())
+    }
+
+    pub fn create_anora_playlist(&self, name: &str) -> Result<i64> {
+        let conn = self.conn.lock();
+        conn.execute("INSERT INTO anora_playlists (name, created_at) VALUES (?1, ?2)", params![name, now_secs()])?;
+        Ok(conn.last_insert_rowid())
+    }
+
+    pub fn rename_anora_playlist(&self, id: i64, name: &str) -> Result<()> {
+        self.conn.lock().execute("UPDATE anora_playlists SET name = ?2 WHERE id = ?1", params![id, name])?;
+        Ok(())
+    }
+
+    pub fn delete_anora_playlist(&self, id: i64) -> Result<()> {
+        let conn = self.conn.lock();
+        conn.execute("DELETE FROM anora_playlist_tracks WHERE playlist_id = ?1", [id])?;
+        conn.execute("DELETE FROM anora_playlists WHERE id = ?1", [id])?;
+        Ok(())
+    }
+
+    /// The playlist's name and songs, in the order they were added.
+    pub fn anora_playlist(&self, id: i64) -> Result<Option<(String, Vec<model::Track>)>> {
+        let conn = self.conn.lock();
+        let Some(name) = conn.query_row("SELECT name FROM anora_playlists WHERE id = ?1", [id], |r| r.get::<_, String>(0)).optional()? else {
+            return Ok(None);
+        };
+        let mut stmt = conn.prepare("SELECT track FROM anora_playlist_tracks WHERE playlist_id = ?1 ORDER BY id")?;
+        let tracks = stmt.query_map([id], |r| r.get::<_, String>(0))?.filter_map(|r| r.ok()).filter_map(|t| serde_json::from_str(&t).ok()).collect();
+        Ok(Some((name, tracks)))
+    }
+
+    /// Adds the song unless the playlist has it already; true when added.
+    pub fn add_to_anora_playlist(&self, id: i64, track: &model::Track) -> Result<bool> {
+        let conn = self.conn.lock();
+        let has: bool = conn.query_row("SELECT EXISTS(SELECT 1 FROM anora_playlist_tracks WHERE playlist_id = ?1 AND video_id = ?2)", params![id, track.video_id], |r| r.get(0))?;
+        if has {
+            return Ok(false);
+        }
+        conn.execute(
+            "INSERT INTO anora_playlist_tracks (playlist_id, video_id, track, added_at) VALUES (?1, ?2, ?3, ?4)",
+            params![id, track.video_id, serde_json::to_string(track)?, now_secs()],
+        )?;
+        Ok(true)
+    }
+
+    pub fn remove_from_anora_playlist(&self, id: i64, video_id: &str) -> Result<()> {
+        self.conn.lock().execute("DELETE FROM anora_playlist_tracks WHERE playlist_id = ?1 AND video_id = ?2", params![id, video_id])?;
+        Ok(())
+    }
 
     pub fn session_get<T: for<'de> Deserialize<'de>>(&self, key: &str) -> Option<T> {
         let text: String = self.conn.lock().query_row("SELECT value FROM session WHERE key = ?1", [key], |r| r.get(0)).optional().ok().flatten()?;
@@ -611,6 +704,23 @@ mod tests {
         assert_eq!(pending.len(), 1);
         db.scrobble_done(pending[0].id).unwrap();
         assert!(db.pending_scrobbles("lastfm").unwrap().is_empty());
+    }
+
+    #[test]
+    fn anora_playlists_keep_songs_from_anywhere() {
+        let db = super::Database::in_memory().unwrap();
+        let song = |id: &str| -> model::Track { serde_json::from_value(serde_json::json!({ "video_id": id, "title": id, "artists": [], "explicit": false })).unwrap() };
+        let id = db.create_anora_playlist("Mix").unwrap();
+        assert!(db.add_to_anora_playlist(id, &song("yt1")).unwrap());
+        assert!(db.add_to_anora_playlist(id, &song("local:C:/a.flac")).unwrap());
+        assert!(!db.add_to_anora_playlist(id, &song("yt1")).unwrap(), "no duplicates");
+        assert_eq!(db.anora_playlists().unwrap()[0].count, 2);
+        db.remove_from_anora_playlist(id, "yt1").unwrap();
+        db.rename_anora_playlist(id, "Road").unwrap();
+        let (name, tracks) = db.anora_playlist(id).unwrap().unwrap();
+        assert_eq!((name.as_str(), tracks[0].video_id.as_str()), ("Road", "local:C:/a.flac"));
+        db.delete_anora_playlist(id).unwrap();
+        assert!(db.anora_playlists().unwrap().is_empty() && db.anora_playlist(id).unwrap().is_none());
     }
 
     #[test]

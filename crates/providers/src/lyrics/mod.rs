@@ -171,6 +171,7 @@ fn fetch_from(source: &str, q: &LyricsQuery, docs: &Documents, bini_hit: Option<
             remember(&q.video_id, isrc.as_deref());
             parsed
         }),
+        "zarz" => providers::zarz(q),
         "better-lyrics" => providers::better_lyrics(q),
         "better-lyrics-portato" => providers::better_lyrics_portato(q),
         "lyrics-plus" => providers::lyrics_plus(q),
@@ -278,6 +279,7 @@ fn state_label(id: &str) -> &'static str {
     match id {
         "lrc-red" => "lrc.red",
         "bini" => "BiniLyrics",
+        "zarz" => "Zarz Apple Music",
         "better-lyrics" => "BetterLyrics",
         "better-lyrics-portato" => "BetterLyrics Portato",
         "lyrics-plus" => "LyricsPlus",

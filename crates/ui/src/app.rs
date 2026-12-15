@@ -84,6 +84,8 @@ pub enum Page {
     Tracks { title: String, tracks: Vec<Track> },
     SpotifyHome(Vec<SpotifyPlaylist>),
     SpotifyPlaylist { playlist: SpotifyPlaylist, tracks: Vec<Track>, matching: bool },
+    AnoraPlaylist { id: i64, name: String, tracks: Vec<Track> },
+    Wrapped(Box<storage::wrapped::Wrapped>),
 }
 
 /// A draggable control: seek bars, volume, EQ bands, speed, crossfade.
@@ -223,6 +225,10 @@ pub struct Anora {
     pub update_dismissed: Option<String>,
     pub last_presence_publish: u64,
     pub dialog: Option<crate::views::dialogs::DialogRequest>,
+    /// The sidebar's Anora playlists, read again whenever one changes.
+    pub anora_playlists: Vec<storage::AnoraPlaylist>,
+    /// The last year whose Wrapped was opened (the sidebar marks a newer one).
+    pub wrapped_seen: Option<i32>,
     pub lyric_view: crate::views::lyrics::LyricView,
     pub fs: crate::views::full_screen::FullScreenMotion,
     /// The window's separately drawn parts (see `views::hosts`).
@@ -332,6 +338,7 @@ impl Anora {
             ("language", "Language, e.g. en"),
             ("region", "Region, e.g. US"),
             ("sleep_custom", "Minutes (5–240)"),
+            ("anora_playlist_name", "Playlist name"),
             ("list_search", "Search songs"),
             ("settings_search", "Search settings"),
         ] {
@@ -363,6 +370,8 @@ impl Anora {
 
         let modules: Vec<ModuleEntry> = storage::Secrets.get_json("modules").unwrap_or_default();
 
+        let anora_playlists = db.anora_playlists().unwrap_or_default();
+        let wrapped_seen: Option<i32> = db.session_get("wrapped_seen");
         let mut app = Self {
             focus: cx.focus_handle(),
             settings,
@@ -435,6 +444,8 @@ impl Anora {
             quitting: false,
             last_presence_publish: 0,
             dialog: None,
+            anora_playlists,
+            wrapped_seen,
             lyric_view: Default::default(),
             fs: Default::default(),
             hosts: None,
@@ -469,6 +480,9 @@ impl Anora {
             app.onboarding = Some(step);
         }
         app.restore_session();
+        if let Some(year) = storage::wrapped::season(storage::now_secs()).filter(|y| app.wrapped_seen < Some(*y)) {
+            app.toast(format!("Your {year} Wrapped is ready: open it from the sidebar"));
+        }
         app.start_bridge();
         app.connect_accounts(cx);
         // `ANORA_DEV_ROUTE=spotify:<playlist id>` opens that Spotify playlist.
@@ -498,6 +512,14 @@ impl Anora {
             cx.spawn(async move |this, cx| {
                 cx.background_executor().timer(std::time::Duration::from_secs(3)).await;
                 let _ = this.update(cx, |this, cx| this.navigate(Route::SettingsPage { section: SettingsSection::Library }, cx));
+            })
+            .detach();
+        }
+        // `ANORA_DEV_ROUTE=wrapped:<year>` opens that year's Wrapped.
+        if let Some(year) = std::env::var("ANORA_DEV_ROUTE").ok().and_then(|r| r.strip_prefix("wrapped:")?.parse::<i32>().ok()) {
+            cx.spawn(async move |this, cx| {
+                cx.background_executor().timer(std::time::Duration::from_secs(3)).await;
+                let _ = this.update(cx, |this, cx| this.navigate(Route::Wrapped { year }, cx));
             })
             .detach();
         }
@@ -1167,6 +1189,28 @@ impl Anora {
                     )
                 }
             },
+            Route::AnoraPlaylist { id } => self.bg(
+                cx,
+                move || {
+                    let (name, tracks) = db.anora_playlist(id)?.ok_or_else(|| anyhow::anyhow!("That playlist was deleted"))?;
+                    Ok(Page::AnoraPlaylist { id, name, tracks })
+                },
+                finish,
+            ),
+            Route::Wrapped { year } => {
+                if *self.route() == (Route::Wrapped { year }) && self.wrapped_seen < Some(year) {
+                    self.wrapped_seen = Some(year);
+                    let _ = self.db.session_put("wrapped_seen", &year);
+                }
+                self.bg(
+                    cx,
+                    move || {
+                        let (from, to) = storage::wrapped::year_bounds(year);
+                        Ok(Page::Wrapped(Box::new(storage::wrapped::compute(year, &db.history_between(from, to)?))))
+                    },
+                    finish,
+                )
+            }
             Route::Spotify => self.load_spotify_home(cx),
             Route::SpotifyPlaylist { id } => self.load_spotify_playlist(id, cx),
             Route::Settings | Route::SettingsPage { .. } | Route::Debug => {}
@@ -1470,7 +1514,7 @@ impl Focusable for Anora {
     }
 }
 
-pub fn settings_sections() -> [SettingsSection; 12] {
+pub fn settings_sections() -> [SettingsSection; 13] {
     SettingsSection::ALL
 }
 

@@ -837,26 +837,7 @@ impl Anora {
                     &art,
                     |p| db.local_modified(p),
                     |f| {
-                        let _ = db.upsert_local(&LocalTrack {
-                            path: f.path,
-                            title: f.title,
-                            artist: f.artist,
-                            album: f.album,
-                            album_artist: f.album_artist,
-                            track_no: f.track_no,
-                            disc_no: f.disc_no,
-                            year: f.year,
-                            genre: f.genre,
-                            duration_sec: f.duration_sec,
-                            codec: f.codec,
-                            sample_rate_hz: f.sample_rate_hz,
-                            bit_depth: f.bit_depth,
-                            bitrate_kbps: f.bitrate_kbps,
-                            channels: f.channels,
-                            artwork: f.artwork,
-                            modified: f.modified,
-                            source_id: f.source_id,
-                        });
+                        let _ = db.upsert_local(&local_row(f));
                     },
                     || false,
                 )?;
@@ -936,14 +917,23 @@ impl Anora {
                 } else {
                     None
                 };
+                // A music video has no album of its own: tag it as the album song it's a cut of.
+                let song = if track.album.is_none() { yt.song_for_video(&track).ok().flatten() } else { None };
+                let album_ref = track.album.clone().or_else(|| song.as_ref().and_then(|s| s.album.clone()));
+                // The album page gives the year, track number, album artist and the square cover.
+                let album = album_ref.as_ref().and_then(|a| a.id.as_deref()).and_then(|id| yt.album(id).ok());
+                let on_album = |t: &Track| t.video_id == track.video_id || song.as_ref().is_some_and(|s| s.video_id == t.video_id) || providers::youtube::fold_title(&t.title) == providers::youtube::fold_title(&track.title);
+                let track_no = track.index.or_else(|| album.as_ref()?.tracks.iter().position(|t| on_album(t)).map(|i| i as u32 + 1));
+                let cover = album.as_ref().and_then(|a| a.header.thumbnail.clone()).or_else(|| track.thumbnail.clone());
                 let meta = providers::download::DownloadMeta {
                     video_id: track.video_id.clone(),
                     title: track.title.clone(),
                     artist: track.artist_line(),
-                    album: track.album.as_ref().map(|a| a.name.clone()),
-                    track_no: track.index,
-                    year: None,
-                    artwork_url: if embed_art { track.thumbnail.as_deref().map(providers::youtube::artwork::highest) } else { None },
+                    album: album_ref.as_ref().map(|a| a.name.clone()),
+                    album_artist: album.as_ref().map(|a| a.header.artists.iter().map(|r| r.name.as_str()).collect::<Vec<_>>().join(", ")).filter(|s| !s.is_empty()),
+                    track_no,
+                    year: album.as_ref().and_then(|a| year_in(&format!("{} {}", a.header.subtitle, a.header.meta))),
+                    artwork_url: if embed_art { cover.as_deref().map(providers::youtube::artwork::highest) } else { None },
                     lyrics,
                 };
                 let path = providers::download::target_path(&folder, &meta, "m4a");
@@ -961,27 +951,10 @@ impl Anora {
                     || false,
                 )?;
                 providers::download::tag_file(&path, &meta).context("tagging")?;
-                let path_s = path.to_string_lossy().to_string();
-                db.upsert_local(&LocalTrack {
-                    path: path_s,
-                    title: track.title.clone(),
-                    artist: track.artist_line(),
-                    album: track.album.as_ref().map(|a| a.name.clone()),
-                    album_artist: None,
-                    track_no: track.index,
-                    disc_no: None,
-                    year: None,
-                    genre: None,
-                    duration_sec: track.duration_sec.unwrap_or(0),
-                    codec: Some("aac".into()),
-                    sample_rate_hz: s.sample_rate_hz,
-                    bit_depth: None,
-                    bitrate_kbps: Some(s.bitrate_kbps),
-                    channels: s.channels,
-                    artwork: track.thumbnail.clone(),
-                    modified: storage::now_secs(),
-                    source_id: Some(track.video_id.clone()),
-                })?;
+                // Read the finished file back like the library scan does, so the app shows
+                // exactly what's in it, cover included (cached on disk, not a web address).
+                let file = providers::local::read_file(&path, &storage::cache_dir().join("artwork")).context("reading the finished file")?;
+                db.upsert_local(&local_row(providers::local::ScannedFile { source_id: Some(track.video_id.clone()), ..file }))?;
                 Ok(())
             },
             move |this, res, _| {
@@ -1182,5 +1155,155 @@ mod local_match_tests {
         assert!(index.find(&song("Creep", &["Rain Paris"], 238)).is_none());
         assert!(index.find(&song("Creep", &["Radiohead"], 290)).is_none());
         assert!(index.find(&song("Creep (Acoustic)", &["Radiohead"], 238)).is_none());
+    }
+}
+
+/// A library row for a file read from disk.
+fn local_row(f: providers::local::ScannedFile) -> LocalTrack {
+    LocalTrack {
+        path: f.path,
+        title: f.title,
+        artist: f.artist,
+        album: f.album,
+        album_artist: f.album_artist,
+        track_no: f.track_no,
+        disc_no: f.disc_no,
+        year: f.year,
+        genre: f.genre,
+        duration_sec: f.duration_sec,
+        codec: f.codec,
+        sample_rate_hz: f.sample_rate_hz,
+        bit_depth: f.bit_depth,
+        bitrate_kbps: f.bitrate_kbps,
+        channels: f.channels,
+        artwork: f.artwork,
+        modified: f.modified,
+        source_id: f.source_id,
+    }
+}
+
+/// The first year (19xx or 20xx) in an album page's subtitle, e.g. "Album • 2016".
+fn year_in(text: &str) -> Option<u32> {
+    text.split(|c: char| !c.is_ascii_digit()).filter(|w| w.len() == 4).filter_map(|w| w.parse().ok()).find(|y| (1900..2100).contains(y))
+}
+
+#[cfg(test)]
+mod download_tests {
+    #[test]
+    fn year_from_album_subtitle() {
+        assert_eq!(super::year_in("Album • 2016"), Some(2016));
+        assert_eq!(super::year_in("EP • Frank Ocean • 12 songs"), None);
+    }
+}
+
+// ---- Anora playlists ------------------------------------------------------------------
+
+impl crate::app::Anora {
+    fn refresh_anora_playlists(&mut self, cx: &mut Context<Self>) {
+        self.anora_playlists = self.db.anora_playlists().unwrap_or_default();
+        self.pages.retain(|_, page| !matches!(page, Page::AnoraPlaylist { .. }));
+        self.ensure_page(cx);
+        cx.notify();
+    }
+
+    /// Creates a playlist (adding `add` to it) or renames one.
+    pub fn save_anora_playlist_name(&mut self, rename: Option<i64>, name: String, add: Option<Track>, cx: &mut Context<Self>) {
+        match rename {
+            Some(id) => {
+                if let Err(e) = self.db.rename_anora_playlist(id, &name) {
+                    return self.toast_error(format!("{e:#}"));
+                }
+                self.refresh_anora_playlists(cx);
+            }
+            None => match self.db.create_anora_playlist(&name) {
+                Ok(id) => match add {
+                    Some(track) => self.add_to_anora_playlist(id, track, cx),
+                    None => {
+                        self.refresh_anora_playlists(cx);
+                        self.navigate(Route::AnoraPlaylist { id }, cx);
+                    }
+                },
+                Err(e) => self.toast_error(format!("{e:#}")),
+            },
+        }
+    }
+
+    pub fn add_to_anora_playlist(&mut self, id: i64, track: Track, cx: &mut Context<Self>) {
+        let name = self.db.anora_playlist(id).ok().flatten().map(|(n, _)| n).unwrap_or_default();
+        match self.db.add_to_anora_playlist(id, &track) {
+            Ok(true) => self.toast(&format!("Added to {name}")),
+            Ok(false) => self.toast(&format!("{name} already has that song")),
+            Err(e) => return self.toast_error(format!("{e:#}")),
+        }
+        self.refresh_anora_playlists(cx);
+    }
+
+    pub fn remove_from_anora_playlist(&mut self, id: i64, video_id: &str, cx: &mut Context<Self>) {
+        if let Err(e) = self.db.remove_from_anora_playlist(id, video_id) {
+            return self.toast_error(format!("{e:#}"));
+        }
+        self.refresh_anora_playlists(cx);
+    }
+
+    pub fn delete_anora_playlist(&mut self, id: i64, cx: &mut Context<Self>) {
+        if let Err(e) = self.db.delete_anora_playlist(id) {
+            return self.toast_error(format!("{e:#}"));
+        }
+        if matches!(self.route(), Route::AnoraPlaylist { id: shown } if *shown == id) {
+            self.navigate(Route::Home, cx);
+        }
+        self.toast("Playlist deleted");
+        self.refresh_anora_playlists(cx);
+    }
+}
+
+// ---- moving playlists to YouTube Music ----------------------------------------------------
+
+impl crate::app::Anora {
+    /// Creates a private YouTube Music playlist of `tracks`' YouTube songs, then opens it.
+    /// Rows without one (unmatched Spotify songs, files that weren't downloaded) are left out.
+    pub fn copy_to_youtube(&mut self, name: String, tracks: &[Track], cx: &mut Context<Self>) {
+        if !self.yt.signed_in() {
+            return self.toast("Sign in to YouTube Music in Settings › Account first");
+        }
+        let ids: Vec<String> = youtube_ids(tracks);
+        if ids.is_empty() {
+            return self.toast("None of these songs are on YouTube Music");
+        }
+        let (total, found) = (tracks.len(), ids.len());
+        self.toast(format!("Copying {found} songs to YouTube Music…"));
+        let yt = self.yt.clone();
+        self.bg(cx, move || yt.create_playlist(&name, &ids), move |this, res, cx| match res {
+            Ok(id) => {
+                this.toast(if found == total { format!("Copied all {total} songs to YouTube Music") } else { format!("Copied {found} of {total} songs to YouTube Music") });
+                this.pages.retain(|k, _| !k.contains("Library"));
+                this.navigate(Route::Playlist { id }, cx);
+            }
+            Err(e) => this.toast_error(format!("Couldn't create the playlist: {e:#}")),
+        });
+    }
+}
+
+/// The YouTube videoIds among `tracks`, in order, once each: matched songs, and
+/// downloads (whose rows carry the id they came from).
+fn youtube_ids(tracks: &[Track]) -> Vec<String> {
+    let mut seen = std::collections::HashSet::new();
+    tracks
+        .iter()
+        .filter(|t| t.unavailable.is_none() && !t.video_id.contains(':') && !t.video_id.is_empty())
+        .filter(|t| seen.insert(t.video_id.clone()))
+        .map(|t| t.video_id.clone())
+        .collect()
+}
+
+#[cfg(test)]
+mod transfer_tests {
+    #[test]
+    fn only_youtube_songs_are_copied() {
+        let song = |id: &str| -> model::Track { serde_json::from_value(serde_json::json!({ "video_id": id, "title": id, "artists": [], "explicit": false })).unwrap() };
+        let mut missing = song("abc");
+        missing.unavailable = Some(model::Unavailable::Missing);
+        let tracks = vec![song("dQw4w9WgXcQ"), song("local:C:/a.flac"), song("spotify:1"), missing, song("dQw4w9WgXcQ"), song("x1")];
+        assert_eq!(super::youtube_ids(&tracks), ["dQw4w9WgXcQ", "x1"]);
     }
 }

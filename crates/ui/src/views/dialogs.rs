@@ -17,6 +17,9 @@ use crate::theme::{TypeExt as _, ty};
 pub enum DialogRequest {
     SongInfo(Track),
     AddToPlaylist(Track, Vec<(String, String)>),
+    AddToAnoraPlaylist(Track),
+    /// Name a new Anora playlist (then add `Track` to it, if given) or rename one.
+    AnoraPlaylistName { rename: Option<i64>, add: Option<Track> },
     SleepCustom,
     Pipeline,
     /// The browser extension asks to pair: allow or refuse.
@@ -48,6 +51,19 @@ impl Anora {
             Ok(_) => this.toast("You have no playlists you can add to"),
             Err(e) => this.toast_error(format!("{e:#}")),
         });
+    }
+
+    pub fn open_add_to_anora_playlist(&mut self, track: Track, cx: &mut Context<Self>) {
+        if self.anora_playlists.is_empty() {
+            return self.open_anora_playlist_name(None, Some(track), cx);
+        }
+        self.dialog = Some(DialogRequest::AddToAnoraPlaylist(track));
+        cx.notify();
+    }
+
+    pub fn open_anora_playlist_name(&mut self, rename: Option<i64>, add: Option<Track>, cx: &mut Context<Self>) {
+        self.dialog = Some(DialogRequest::AnoraPlaylistName { rename, add });
+        cx.notify();
     }
 
     pub fn open_pending_dialog(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -102,6 +118,87 @@ impl Anora {
                             })
                     });
                     dialog.title(format!("Add “{}” to a Playlist", t.title)).w(px(420.0)).child(div().flex().flex_col().children(rows))
+                });
+            }
+            DialogRequest::AddToAnoraPlaylist(t) => {
+                window.open_dialog(cx, move |dialog, _, cx| {
+                    let Some(app) = weak.upgrade() else { return dialog };
+                    let a = app.read(cx);
+                    let p = a.palette;
+                    let pick = |id: ElementId, glyph: &str, label: String, f: std::rc::Rc<dyn Fn(&mut Anora, &mut Context<Anora>)>| {
+                        let w = weak.clone();
+                        div()
+                            .id(id)
+                            .flex()
+                            .items_center()
+                            .gap(px(10.0))
+                            .h(px(36.0))
+                            .px(px(8.0))
+                            .rounded(px(6.0))
+                            .cursor_pointer()
+                            .hover(move |d| d.bg(p.hover))
+                            .child(svg_icon(glyph, 15.0, p.key))
+                            .child(label)
+                            .on_click(move |_, window, cx| {
+                                let f = f.clone();
+                                let _ = w.update(cx, |this, cx| f(this, cx));
+                                window.close_dialog(cx);
+                            })
+                    };
+                    let mut rows: Vec<Stateful<Div>> = a
+                        .anora_playlists
+                        .iter()
+                        .map(|pl| {
+                            let (id, song) = (pl.id, t.clone());
+                            let label = format!("{} · {} song{}", pl.name, pl.count, if pl.count == 1 { "" } else { "s" });
+                            pick(ElementId::Integer(pl.id as u64), "list-music", label, std::rc::Rc::new(move |this: &mut Anora, cx: &mut Context<Anora>| this.add_to_anora_playlist(id, song.clone(), cx)))
+                        })
+                        .collect();
+                    let song = t.clone();
+                    rows.push(pick("anora-pl-new".into(), "plus", "New Playlist…".into(), std::rc::Rc::new(move |this: &mut Anora, cx: &mut Context<Anora>| this.open_anora_playlist_name(None, Some(song.clone()), cx))));
+                    dialog.title(format!("Add “{}” to an Anora Playlist", t.title)).w(px(420.0)).child(div().flex().flex_col().children(rows))
+                });
+            }
+            DialogRequest::AnoraPlaylistName { rename, add } => {
+                let current = rename.and_then(|id| self.anora_playlists.iter().find(|p| p.id == id)).map(|p| p.name.clone()).unwrap_or_default();
+                if let Some(input) = self.fields.get("anora_playlist_name").cloned() {
+                    input.update(cx, |s, cx| {
+                        s.set_value(current, window, cx);
+                        s.focus(window, cx);
+                    });
+                }
+                window.open_dialog(cx, move |dialog, _, cx| {
+                    let Some(app) = weak.upgrade() else { return dialog };
+                    let a = app.read(cx);
+                    let input = a.fields.get("anora_playlist_name").cloned();
+                    let (w, add) = (weak.clone(), add.clone());
+                    dialog
+                        .title(if rename.is_some() { "Rename Playlist" } else { "New Anora Playlist" })
+                        .w(px(380.0))
+                        .when_some(input, |d, i| d.child(Input::new(&i)))
+                        .child(
+                            div().flex().justify_end().pt(px(12.0)).child(
+                                div()
+                                    .id("anora-name-save")
+                                    .px(px(14.0))
+                                    .h(px(28.0))
+                                    .flex()
+                                    .items_center()
+                                    .rounded(px(1000.0))
+                                    .bg(a.palette.key_bg)
+                                    .text_color(gpui_kit::white())
+                                    .cursor_pointer()
+                                    .child(if rename.is_some() { "Save" } else { "Create" })
+                                    .on_click(move |_, window, cx| {
+                                        let add = add.clone();
+                                        let _ = w.update(cx, |this, cx| {
+                                            let name = this.field_value("anora_playlist_name", cx).trim().to_string();
+                                            this.save_anora_playlist_name(rename, if name.is_empty() { "My Playlist".into() } else { name }, add, cx);
+                                        });
+                                        window.close_dialog(cx);
+                                    }),
+                            ),
+                        )
                 });
             }
             DialogRequest::SleepCustom => {

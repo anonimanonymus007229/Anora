@@ -288,9 +288,10 @@ pub struct LyricsSource {
 }
 
 /// The providers in default priority.
-pub const LYRICS_SOURCES: [LyricsSource; 15] = [
+pub const LYRICS_SOURCES: [LyricsSource; 16] = [
     LyricsSource { id: "lrc-red", label: "lrc.red", detail: "Apple timings by recording, syllable by syllable", word_synced: true },
     LyricsSource { id: "bini", label: "BiniLyrics", detail: "The same Apple timings, matched on the recording itself", word_synced: true },
+    LyricsSource { id: "zarz", label: "Zarz Apple Music", detail: "Apple Music's own lyrics, syllable by syllable, found by song", word_synced: true },
     LyricsSource { id: "better-lyrics", label: "BetterLyrics", detail: "Apple Music timings, word by word", word_synced: true },
     LyricsSource { id: "better-lyrics-portato", label: "BetterLyrics Portato", detail: "QQ Music karaoke timings through BetterLyrics", word_synced: true },
     LyricsSource { id: "lyrics-plus", label: "LyricsPlus", detail: "Syllable by syllable, on community mirrors", word_synced: true },

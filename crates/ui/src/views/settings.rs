@@ -144,6 +144,7 @@ impl Anora {
                         SettingsSection::Scrobbling => "audio-lines",
                         SettingsSection::Discord => "gamepad-2",
                         SettingsSection::ListenTogether => "headphones",
+                        SettingsSection::Wrapped => "sparkles",
                         SettingsSection::Desktop => "monitor",
                     };
                     div()
@@ -249,6 +250,7 @@ impl Anora {
             SettingsSection::Scrobbling => self.settings_scrobbling(cx),
             SettingsSection::Discord => self.settings_discord(cx),
             SettingsSection::ListenTogether => self.settings_listen_together(cx),
+            SettingsSection::Wrapped => self.settings_wrapped(cx),
             SettingsSection::Desktop => self.settings_desktop(cx),
         }
     }
@@ -460,6 +462,25 @@ impl Anora {
             group(self, "Browser Extension", ext_rows),
             group(self, "YouTube Music", yt_rows),
             group(self, "Spotify", sp_rows),
+            group(self, "Move Your Music to YouTube Music", vec![
+                row(
+                    self,
+                    "From Spotify, or an Anora playlist",
+                    "Open the playlist and choose Copy to YouTube Music. Anora finds each song on YouTube Music and makes a private playlist of them in your account.",
+                    div().into_any_element(),
+                ),
+                row(
+                    self,
+                    "From Apple Music, Amazon Music, Deezer, Tidal and others",
+                    "TuneMyMusic moves playlists between services in your browser: pick the source, then YouTube Music as the destination.",
+                    pill_button("tunemymusic", Some("external-link"), "Open TuneMyMusic", false, self, |a, _, _| {
+                        if let Err(e) = crate::services::open_url("https://www.tunemymusic.com/transfer") {
+                            a.toast_error(format!("{e:#}"));
+                        }
+                    }, cx)
+                    .into_any_element(),
+                ),
+            ]),
             group(self, "Advanced Sign-in", adv_rows),
         ]
     }
@@ -902,6 +923,37 @@ impl Anora {
             ]),
             group(self, "Buttons", buttons),
         ]
+    }
+
+    /// The year so far; the full Wrapped opens in the sidebar from December 27.
+    fn settings_wrapped(&mut self, cx: &mut Context<Self>) -> Vec<AnyElement> {
+        let year = storage::wrapped::date_of(storage::now_secs()).0;
+        let route = state::ui::Route::Wrapped { year };
+        self.load_route(route.clone(), cx);
+        let summary = match self.pages.get(&crate::app::page_key(&route, &self.scope)) {
+            Some(crate::app::Page::Wrapped(w)) => Some((**w).clone()),
+            _ => None,
+        };
+        let p = self.palette;
+        let value = |text: String| div().ty(ty::BODY_EMPHASIZED).text_color(p.primary).child(text).into_any_element();
+        let mut rows = Vec::new();
+        match summary {
+            None => rows.push(row(self, "Working it out…", "Reading this year's plays.", div().into_any_element())),
+            Some(w) if w.plays == 0 => rows.push(row(self, "Nothing yet", "Play some music and this year's Wrapped fills in as you listen.", div().into_any_element())),
+            Some(w) => {
+                rows.push(row(self, "Minutes listened", "Time actually played: a skip counts for as long as it played.", value(w.minutes.to_string())));
+                rows.push(row(self, "Songs and artists", "Different songs and artists you played.", value(format!("{} songs · {} artists", w.songs, w.artists))));
+                if let Some(a) = w.top_artists.first() {
+                    rows.push(row(self, "Top artist so far", &format!("{} minutes", a.minutes), value(a.name.clone())));
+                }
+                if let Some(s) = w.top_songs.first() {
+                    rows.push(row(self, "Top song so far", &format!("{} plays", s.plays), value(s.track.title.clone())));
+                }
+            }
+        }
+        let open = pill_button("wrapped-open", Some("sparkles"), "Open", true, self, move |a, _, cx| a.navigate(route.clone(), cx), cx).into_any_element();
+        rows.push(row(self, &format!("Your {year} Wrapped so far"), "The full Wrapped opens in the sidebar on December 27. Until then, here's how it's shaping up.", open));
+        vec![group(self, &format!("{year} So Far"), rows)]
     }
 
     fn settings_listen_together(&mut self, _cx: &mut Context<Self>) -> Vec<AnyElement> {

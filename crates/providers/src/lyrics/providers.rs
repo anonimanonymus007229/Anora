@@ -777,6 +777,15 @@ pub fn genius(q: &LyricsQuery) -> Option<Parsed> {
 mod tests {
     use super::*;
 
+    /// Live: `cargo test -p providers zarz_finds_word_timed_lyrics -- --ignored`.
+    #[test]
+    #[ignore]
+    fn zarz_finds_word_timed_lyrics() {
+        let q = LyricsQuery { title: "Thinkin Bout You".into(), artist: "Frank Ocean".into(), duration_ms: 200_700, ..Default::default() };
+        let found = zarz(&q).expect("lyrics");
+        assert!(found.lines.len() > 20 && found.lines.iter().any(|l| !l.words.is_empty()));
+    }
+
     fn fixture(name: &str) -> String {
         let path = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../../web/fixtures/lyrics").join(name);
         std::fs::read_to_string(path).unwrap()
@@ -862,6 +871,21 @@ pub fn best_candidate(candidates: &[(String, String, Option<u64>)], q: &LyricsQu
         // A named artist beats a length-only match; then the closest length.
         .min_by(|a, b| (!artist_hit(&a.1.1), distance(a.1.2)).partial_cmp(&(!artist_hit(&b.1.1), distance(b.1.2))).unwrap_or(std::cmp::Ordering::Equal))
         .map(|(i, _)| i)
+}
+
+// ---- Zarz-LRC (api.zarz.moe): Apple Music lyrics by Apple song id ----------------------------
+
+/// Finds the song in Apple's public catalogue search, then asks Zarz for its TTML.
+pub fn zarz(q: &LyricsQuery) -> Option<Parsed> {
+    let term = format!("{} {}", core_of(&q.title), q.artist);
+    let found = json(lyrics_get(&url_with("https://itunes.apple.com/search", &[("term", s(term)), ("entity", s("song")), ("limit", s(15))])))?;
+    let hits = found["results"].as_array()?;
+    let candidates: Vec<(String, String, Option<u64>)> = hits
+        .iter()
+        .map(|h| (h["trackName"].as_str().unwrap_or_default().to_string(), h["artistName"].as_str().unwrap_or_default().to_string(), h["trackTimeMillis"].as_u64()))
+        .collect();
+    let id = hits[best_candidate(&candidates, q)?]["trackId"].as_u64()?;
+    from_ttml(lyrics_get(&url_with("https://api.zarz.moe/apple-music/lyrics", &[("id", s(id)), ("ttml", s("true"))])))
 }
 
 // ---- NetEase Cloud Music -----------------------------------------------------------------------

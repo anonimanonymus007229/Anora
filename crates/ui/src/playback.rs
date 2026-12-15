@@ -407,6 +407,7 @@ impl Anora {
         }
         if !track.video_id.starts_with("spotify:") {
             let _ = self.db.add_history(&track);
+            self.pages.retain(|k, _| !k.starts_with("Wrapped"));
         }
         self.start_scrobble(&entry.entry_id, &track, cx);
         if self.settings.lyrics.enabled {

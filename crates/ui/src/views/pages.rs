@@ -48,7 +48,7 @@ impl Anora {
             Page::Artist(a) => self.artist_view(a, cx),
             Page::Playlist(pl) => {
                 let tracks = Rc::new(self.filter_explicit(&pl.tracks));
-                self.collection_view(&pl.header, tracks, SourceType::Playlist, &pl.id, false, cx)
+                self.collection_view(&pl.header, tracks, SourceType::Playlist, &pl.id, false, Vec::new(), cx)
             }
             Page::Search(results) => {
                 let query = if let Route::Search { query } = &route { query.clone() } else { String::new() };
@@ -63,6 +63,8 @@ impl Anora {
             Page::Tracks { title, tracks } => self.tracks_page(&route, title, tracks, cx),
             Page::SpotifyHome(lists) => self.spotify_home(lists, cx),
             Page::SpotifyPlaylist { playlist, tracks, matching } => self.spotify_playlist(playlist, tracks, *matching, cx),
+            Page::AnoraPlaylist { id, name, tracks } => self.anora_playlist_view(*id, name, tracks, cx),
+            Page::Wrapped(w) => self.wrapped_view(w, cx),
         };
         self.pages.entry(key).or_insert(page);
         body
@@ -72,7 +74,7 @@ impl Anora {
 
     /// Album/playlist header (web `CollectionHeader`): art, title, artist,
     /// meta, description, Play/Shuffle.
-    fn collection_view(&mut self, header: &HeaderInfo, tracks: Rc<Vec<Track>>, kind: SourceType, id: &str, album: bool, cx: &mut Context<Self>) -> AnyElement {
+    fn collection_view(&mut self, header: &HeaderInfo, tracks: Rc<Vec<Track>>, kind: SourceType, id: &str, album: bool, extra: Vec<AnyElement>, cx: &mut Context<Self>) -> AnyElement {
         let p = self.palette;
         let art_url = header.thumbnail.as_deref().map(|u| providers::youtube::artwork::at_pixels(u, 544));
         let decoded = art_url.as_deref().and_then(|u| self.artwork(u, 270.0, cx));
@@ -153,6 +155,7 @@ impl Anora {
                                         let label = if lib.saved { "Remove from Library" } else { "Add to Library" };
                                         d.child(pill_button("library-toggle", Some(if lib.saved { "check" } else { "plus" }), label, false, self, move |a, _, cx| a.toggle_saved(lib.playlist_id.clone(), !lib.saved, cx), cx))
                                     })
+                                    .children(extra)
                                     .child(list_search(self, cx)),
                             ),
                     ),
@@ -169,7 +172,7 @@ impl Anora {
 
     fn album_view(&mut self, a: &model::AlbumPage, cx: &mut Context<Self>) -> AnyElement {
         let tracks = Rc::new(self.filter_explicit(&a.tracks));
-        let head = self.collection_view(&a.header, tracks, SourceType::Album, &a.id, true, cx);
+        let head = self.collection_view(&a.header, tracks, SourceType::Album, &a.id, true, Vec::new(), cx);
         let more: Vec<AnyElement> = a.more.iter().enumerate().map(|(i, s)| shelf_view(self, s, 40 + i, cx)).collect();
         div().flex().flex_col().child(head).child(div().pt(px(40.0)).children(more)).into_any_element()
     }
@@ -434,7 +437,51 @@ impl Anora {
             ..Default::default()
         };
         let playable: Vec<Track> = tracks.to_vec();
-        self.collection_view(&header, Rc::new(playable), SourceType::Playlist, &pl.id, false, cx)
+        let (name, rows) = (pl.name.clone(), playable.clone());
+        let copy = pill_button("copy-to-yt", Some("arrow-right-left"), "Copy to YouTube Music", false, self, move |a, _, cx| {
+            if matching {
+                a.toast("Still matching songs on YouTube Music: try again when it's done");
+            } else {
+                a.copy_to_youtube(name.clone(), &rows, cx);
+            }
+        }, cx);
+        self.collection_view(&header, Rc::new(playable), SourceType::Playlist, &pl.id, false, vec![copy.into_any_element()], cx)
+    }
+
+    // ---- Anora playlists ------------------------------------------------------------
+
+    fn anora_playlist_view(&mut self, id: i64, name: &str, tracks: &[Track], cx: &mut Context<Self>) -> AnyElement {
+        let header = HeaderInfo {
+            title: name.to_string(),
+            subtitle: "Anora Playlist".into(),
+            meta: "Saved on this computer".into(),
+            thumbnail: tracks.iter().find_map(|t| t.thumbnail.clone()),
+            ..Default::default()
+        };
+        let extra = vec![
+            pill_button("anora-rename", Some("pencil"), "Rename", false, self, move |a, _, cx| a.open_anora_playlist_name(Some(id), None, cx), cx).into_any_element(),
+            pill_button("anora-delete", Some("trash"), "Delete", false, self, move |a, _, cx| a.delete_anora_playlist(id, cx), cx).into_any_element(),
+        ];
+        let mut extra = extra;
+        if !tracks.is_empty() {
+            let (title, rows) = (name.to_string(), tracks.to_vec());
+            extra.push(
+                pill_button("anora-copy-yt", Some("arrow-right-left"), "Copy to YouTube Music", false, self, move |a, _, cx| a.copy_to_youtube(title.clone(), &rows, cx), cx)
+                    .into_any_element(),
+            );
+        }
+        let view = self.collection_view(&header, Rc::new(tracks.to_vec()), SourceType::Playlist, &format!("anora:{id}"), false, extra, cx);
+        if !tracks.is_empty() {
+            return view;
+        }
+        div()
+            .flex()
+            .flex_col()
+            .child(view)
+            .child(div().py(px(20.0)).ty(ty::BODY).text_color(self.palette.secondary).child(
+                "Empty for now. Every song's ⋯ menu has Add to Anora Playlist: songs from YouTube Music, your Spotify playlists, downloads and files on this computer.",
+            ))
+            .into_any_element()
     }
 
     pub fn toggle_saved(&mut self, playlist_id: String, saved: bool, cx: &mut Context<Self>) {
