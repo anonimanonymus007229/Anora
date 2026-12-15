@@ -925,7 +925,7 @@ impl Anora {
         ]
     }
 
-    /// The year so far; the full Wrapped opens in the sidebar from December 27.
+    /// The year so far; the full Wrapped opens in the sidebar from December 1.
     fn settings_wrapped(&mut self, cx: &mut Context<Self>) -> Vec<AnyElement> {
         let year = storage::wrapped::date_of(storage::now_secs()).0;
         let route = state::ui::Route::Wrapped { year };
@@ -952,12 +952,12 @@ impl Anora {
             }
         }
         let open = pill_button("wrapped-open", Some("sparkles"), "Open", true, self, move |a, _, cx| a.navigate(route.clone(), cx), cx).into_any_element();
-        rows.push(row(self, &format!("Your {year} Wrapped so far"), "The full Wrapped opens in the sidebar on December 27. Until then, here's how it's shaping up.", open));
+        rows.push(row(self, &format!("Your {year} Wrapped so far"), "The full Wrapped opens in the sidebar on December 1. Until then, here's how it's shaping up.", open));
         let shown = self.wrapped_hidden != Some(year);
         rows.push(row(
             self,
             "Wrapped in the sidebar",
-            "From December 27 to the end of January, the year's Wrapped has its own entry in the sidebar.",
+            "From December 1 to the end of January, the year's Wrapped has its own entry in the sidebar.",
             switch("wrapped-sidebar", shown, self, move |a, on, cx| a.set_wrapped_hidden(year, !on, cx), cx),
         ));
         vec![group(self, &format!("{year} So Far"), rows)]

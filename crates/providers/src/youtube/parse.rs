@@ -1,6 +1,6 @@
 //! InnerTube (WEB_REMIX) responses → the browse model. A port of
 //! `web/app/src/data/music/mappers.ts`, written against the real captures in
-//! `web/fixtures/innertube`. Parsing is lenient: an odd renderer costs that
+//! `fixtures/innertube`. Parsing is lenient: an odd renderer costs that
 //! renderer, never the page.
 
 use model::*;
@@ -806,7 +806,7 @@ mod tests {
     use std::path::PathBuf;
 
     fn fixture(name: &str) -> Value {
-        let path = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../../web/fixtures/innertube").join(name);
+        let path = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../fixtures/innertube").join(name);
         let text = std::fs::read_to_string(&path).unwrap_or_else(|e| panic!("{}: {e}", path.display()));
         serde_json::from_str(&text).unwrap()
     }

@@ -787,7 +787,7 @@ mod tests {
     }
 
     fn fixture(name: &str) -> String {
-        let path = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../../web/fixtures/lyrics").join(name);
+        let path = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../fixtures/lyrics").join(name);
         std::fs::read_to_string(path).unwrap()
     }
 

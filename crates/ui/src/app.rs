@@ -231,7 +231,7 @@ pub struct Anora {
     pub wrapped_seen: Option<i32>,
     /// The Wrapped story being clicked through: (year, slide).
     pub wrapped_story: Option<(i32, usize)>,
-    /// Stories watched to the end ("2026", or "2026-so-far" before December 27).
+    /// Stories watched to the end ("2026", or "2026-so-far" before December 1).
     pub wrapped_story_done: Vec<String>,
     /// The year whose sidebar entry was hidden.
     pub wrapped_hidden: Option<i32>,

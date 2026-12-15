@@ -47,10 +47,10 @@ pub fn date_of(secs: i64) -> (i32, u32, u32) {
     civil(secs.div_euclid(86_400))
 }
 
-/// The year whose Wrapped is offered on `now`: from December 27 through January.
+/// The year whose Wrapped is offered on `now`: from December 1 through January.
 pub fn season(now: i64) -> Option<i32> {
     match date_of(now) {
-        (y, 12, d) if d >= 27 => Some(y),
+        (y, 12, _) => Some(y),
         (y, 1, _) => Some(y - 1),
         _ => None,
     }
@@ -208,9 +208,9 @@ mod tests {
         assert_eq!(civil(days_from_civil(2024, 2, 29)), (2024, 2, 29));
         let (from, to) = year_bounds(2026);
         assert_eq!((date_of(from), date_of(to - 1)), ((2026, 1, 1), (2026, 12, 31)));
-        assert_eq!(season(days_from_civil(2026, 12, 27) * 86_400), Some(2026));
+        assert_eq!(season(days_from_civil(2026, 12, 1) * 86_400), Some(2026));
         assert_eq!(season(days_from_civil(2027, 1, 10) * 86_400 + 5), Some(2026));
-        assert_eq!(season(days_from_civil(2026, 12, 26) * 86_400), None);
+        assert_eq!(season(days_from_civil(2026, 11, 30) * 86_400), None);
     }
 
     #[test]

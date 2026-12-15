@@ -1,5 +1,5 @@
 //! Wrapped: the year in music, from the play history (`storage::wrapped`).
-//! Offered in the sidebar from December 27; the year so far is in Settings › Wrapped.
+//! Offered in the sidebar from December 1; the year so far is in Settings › Wrapped.
 
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;

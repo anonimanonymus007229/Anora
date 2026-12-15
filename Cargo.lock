@@ -292,7 +292,7 @@ dependencies = [
 
 [[package]]
 name = "anora"
-version = "1.4.0"
+version = "1.4.1"
 dependencies = [
  "anyhow",
  "audio",
@@ -692,7 +692,7 @@ dependencies = [
 
 [[package]]
 name = "audio"
-version = "1.4.0"
+version = "1.4.1"
 dependencies = [
  "anyhow",
  "cpal",
@@ -707,7 +707,7 @@ dependencies = [
 
 [[package]]
 name = "auth"
-version = "1.4.0"
+version = "1.4.1"
 dependencies = [
  "anyhow",
  "base64 0.22.1",
@@ -1714,7 +1714,7 @@ dependencies = [
 
 [[package]]
 name = "discord_rpc"
-version = "1.4.0"
+version = "1.4.1"
 dependencies = [
  "anyhow",
  "log",
@@ -4975,7 +4975,7 @@ dependencies = [
 
 [[package]]
 name = "model"
-version = "1.4.0"
+version = "1.4.1"
 dependencies = [
  "serde",
 ]
@@ -6279,7 +6279,7 @@ dependencies = [
 
 [[package]]
 name = "providers"
-version = "1.4.0"
+version = "1.4.1"
 dependencies = [
  "anyhow",
  "audio",
@@ -7484,7 +7484,7 @@ checksum = "6ce2be8dc25455e1f91df71bfa12ad37d7af1092ae736f3a6cd0e37bc7810596"
 
 [[package]]
 name = "state"
-version = "1.4.0"
+version = "1.4.1"
 dependencies = [
  "model",
  "serde",
@@ -7499,7 +7499,7 @@ checksum = "a2eb9349b6444b326872e140eb1cf5e7c522154d69e7a0ffb0fb81c06b37543f"
 
 [[package]]
 name = "storage"
-version = "1.4.0"
+version = "1.4.1"
 dependencies = [
  "anyhow",
  "dirs 7.0.0",

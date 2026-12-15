@@ -65,7 +65,7 @@ impl Anora {
             let selected = route.same_section(&target);
             items.push(row(format!("nav-{label}").into(), nav_glyph(icon_name, selected), label.into(), selected, target, cx));
         }
-        // From December 27: the year's Wrapped, in red until it's been opened.
+        // From December 1: the year's Wrapped, in red until it's been opened.
         if let Some(year) = storage::wrapped::season(storage::now_secs()).filter(|y| self.wrapped_hidden != Some(*y)) {
             let target = Route::Wrapped { year };
             let selected = route == target;
