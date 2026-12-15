@@ -81,7 +81,7 @@ pub struct YouTube {
     /// The anonymous visitor id stream requests use. Kept apart from
     /// `visitor_data`, which a signed-in session takes from the account:
     /// pairing that with anonymous stream requests can get every stream of
-    /// the session refused (403) until Sonora restarts.
+    /// the session refused (403) until Anora restarts.
     pub(crate) player_visitor: RwLock<Option<String>>,
     credentials: RwLock<Option<Credentials>>,
 }

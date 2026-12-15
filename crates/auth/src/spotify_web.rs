@@ -1,6 +1,6 @@
 //! Spotify with the browser's own open.spotify.com session, the way the web
 //! build's extension does it (web: `extension/lib/spotify.ts`): the `sp_dc`
-//! cookie, handed over by the Sonora browser extension, mints the web
+//! cookie, handed over by the Anora browser extension, mints the web
 //! player's bearer token at `/api/token`, signed with a TOTP whose secret is
 //! read out of the web player's current bundle (with a known one as the
 //! fallback). No Spotify developer app or client ID is involved.
@@ -365,7 +365,7 @@ fn client_token() -> Option<String> {
 /// A retired hash is looked up again once; an expired bearer is minted again once.
 pub fn gql(operation: &str, variables: serde_json::Value) -> Result<serde_json::Value> {
     for attempt in 0..2 {
-        let Some(bearer) = access_token()? else { bail!("Sign in to Spotify in your browser, then click Sync Now in the Sonora extension") };
+        let Some(bearer) = access_token()? else { bail!("Sign in to Spotify in your browser, then click Sync Now in the Anora extension") };
         let player = web_player(false);
         let Some(hash) = player.hashes.get(operation) else { bail!("unknown Spotify query {operation}") };
         let body = serde_json::json!({

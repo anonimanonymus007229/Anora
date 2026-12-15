@@ -3,16 +3,16 @@
 //! gpui rebuilds a view's whole subtree when it is notified. With everything
 //! in one view, every lyric frame and every playhead tick rebuilt the sidebar
 //! and the whole page with all its artwork, 60 times a second. Each part here
-//! is its own view that draws from `Sonora`:
+//! is its own view that draws from `Anora`:
 //!
-//! - the page and the sidebar are cached: they rebuild only when `Sonora`
+//! - the page and the sidebar are cached: they rebuild only when `Anora`
 //!   itself is notified (a real change), never for animation frames;
 //! - the pill, the side panel and the full-screen player redraw on their own
-//!   frames and on the playhead tick, which no longer notifies `Sonora`.
+//!   frames and on the playhead tick, which no longer notifies `Anora`.
 
 use gpui_kit::*;
 
-use crate::app::Sonora;
+use crate::app::Anora;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Part {
@@ -24,7 +24,7 @@ pub enum Part {
 }
 
 pub struct Host {
-    app: WeakEntity<Sonora>,
+    app: WeakEntity<Anora>,
     part: Part,
 }
 
@@ -42,7 +42,7 @@ impl Render for Host {
     }
 }
 
-/// `SONORA_FPS=1`: logs the full-screen player's frames per second and how
+/// `ANORA_FPS=1`: logs the full-screen player's frames per second and how
 /// long building each one took, once a second.
 pub mod meter {
     use std::sync::Mutex;
@@ -58,16 +58,16 @@ pub mod meter {
 
     static METER: Mutex<Option<Meter>> = Mutex::new(None);
 
-    /// Logs a slow stretch of UI-thread work (with `SONORA_FPS`).
+    /// Logs a slow stretch of UI-thread work (with `ANORA_FPS`).
     pub fn slow(what: &str, took: Duration) {
-        if std::env::var_os("SONORA_FPS").is_some() && took >= Duration::from_millis(4) {
+        if std::env::var_os("ANORA_FPS").is_some() && took >= Duration::from_millis(4) {
             log::info!("slow on the UI thread: {what} took {:.1} ms", took.as_secs_f64() * 1000.0);
         }
     }
 
     pub fn frame(build: Duration) {
         static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-        if !*ON.get_or_init(|| std::env::var_os("SONORA_FPS").is_some()) {
+        if !*ON.get_or_init(|| std::env::var_os("ANORA_FPS").is_some()) {
             return;
         }
         let now = Instant::now();
@@ -99,7 +99,7 @@ pub struct Hosts {
 }
 
 impl Hosts {
-    pub fn new(cx: &mut Context<Sonora>) -> Self {
+    pub fn new(cx: &mut Context<Anora>) -> Self {
         let entity = cx.entity();
         let app = entity.downgrade();
         let mut host = |part: Part| {
@@ -122,7 +122,7 @@ impl Hosts {
     }
 }
 
-impl Sonora {
+impl Anora {
     /// Redraws what shows the playhead (the pill, the panels, full screen)
     /// without rebuilding the page.
     pub fn notify_playhead(&mut self, cx: &mut Context<Self>) {

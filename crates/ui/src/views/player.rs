@@ -13,11 +13,11 @@ use state::ui::SidePanel;
 
 use super::widgets::*;
 use super::{clock, remaining};
-use crate::app::{Sonora, Knob, now_ms};
+use crate::app::{Anora, Knob, now_ms};
 use crate::assets::icon;
 use crate::theme::{TypeExt as _, size, ty};
 
-impl Sonora {
+impl Anora {
     // ---- the pill --------------------------------------------------------------------
 
     pub fn render_player_pill(&mut self, panel_open: bool, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
@@ -36,7 +36,7 @@ impl Sonora {
         let repeat = self.player.repeat;
 
         // `control`: grid, rounded 6px; disabled at 40%.
-        let control = |id: &'static str, glyph: AnyElement, enabled: bool, pressed: Option<bool>, on: fn(&mut Sonora, &mut Context<Sonora>), cx: &mut Context<Sonora>| {
+        let control = |id: &'static str, glyph: AnyElement, enabled: bool, pressed: Option<bool>, on: fn(&mut Anora, &mut Context<Anora>), cx: &mut Context<Anora>| {
             div()
                 .id(id)
                 .size(px(28.0))
@@ -868,12 +868,12 @@ impl Sonora {
 }
 
 /// The player's "…" menu: sleep timer, speed, Stats for Nerds, Audio Pipeline, song actions.
-pub(crate) fn player_menu(menu: gpui_kit::component::menu::PopupMenu, weak: WeakEntity<Sonora>, cx: &App) -> gpui_kit::component::menu::PopupMenu {
+pub(crate) fn player_menu(menu: gpui_kit::component::menu::PopupMenu, weak: WeakEntity<Anora>, cx: &App) -> gpui_kit::component::menu::PopupMenu {
     let Some(app) = weak.upgrade() else { return menu };
     let a = app.read(cx);
     let track = a.player.current().map(|e| e.track.clone());
     let sleep_label = a.sleep.label(now_ms());
-    let act = |label: String, f: fn(&mut Sonora, &mut Context<Sonora>)| {
+    let act = |label: String, f: fn(&mut Anora, &mut Context<Anora>)| {
         let w = weak.clone();
         PopupMenuItem::new(label).on_click(move |_, _, cx| {
             let _ = w.update(cx, |this, cx| {

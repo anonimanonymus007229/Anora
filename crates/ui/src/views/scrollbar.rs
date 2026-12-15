@@ -7,7 +7,7 @@ use std::time::Instant;
 
 use gpui_kit::*;
 
-use crate::app::Sonora;
+use crate::app::Anora;
 
 #[derive(Default)]
 pub struct PageBar {
@@ -27,7 +27,7 @@ const MIN_THUMB: f32 = 32.0;
 /// The track's inset from the page's top and bottom.
 const INSET: f32 = 4.0;
 
-impl Sonora {
+impl Anora {
     /// The bar over the page's right edge; `None` when the page fits.
     pub fn page_scrollbar(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Option<AnyElement> {
         let viewport = f32::from(self.page_scroll.bounds().size.height);

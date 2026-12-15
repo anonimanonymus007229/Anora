@@ -8,21 +8,21 @@ use gpui_kit::*;
 use state::ui::{LibrarySection, Route, SettingsSection};
 
 use super::widgets::*;
-use crate::app::Sonora;
+use crate::app::Anora;
 use crate::theme::{TypeExt as _, mix, ty};
 
 /// `item`: h-9, mb-0.5, px-2.5, py-1, rounded 11px, gap-2.5, body-reduced.
 const ROW_H: f32 = 36.0;
 const ROW_RADIUS: f32 = 11.0;
 
-impl Sonora {
+impl Anora {
     pub fn render_sidebar(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let p = self.palette;
         let route = self.route().clone();
         // aria-current: color-mix(systemPrimary 10%, transparent).
         let current_bg = mix(p.primary, 0.10);
 
-        let row = |id: SharedString, glyph: AnyElement, label: String, selected: bool, target: Route, cx: &mut Context<Sonora>| -> AnyElement {
+        let row = |id: SharedString, glyph: AnyElement, label: String, selected: bool, target: Route, cx: &mut Context<Anora>| -> AnyElement {
             div()
                 .id(id)
                 .flex()
@@ -188,7 +188,7 @@ impl Sonora {
                             .gap(px(8.0))
                             .cursor_pointer()
                             .child(img(crate::assets::logo()).size(px(24.0)).flex_none())
-                            .child(div().ty(ty::LOGO).text_color(p.primary).child("Sonora"))
+                            .child(div().ty(ty::LOGO).text_color(p.primary).child("Anora"))
                             .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.navigate(Route::Home, cx))),
                     ),
             )

@@ -1,4 +1,4 @@
-//! Sonora's native audio engine: decode, DSP, mixing and output.
+//! Anora's native audio engine: decode, DSP, mixing and output.
 //! See `engine.rs` for how the pieces fit.
 
 pub mod automix;

@@ -5,7 +5,7 @@
 #[cfg(windows)]
 mod imp {
     const RUN: &str = r"Software\Microsoft\Windows\CurrentVersion\Run";
-    const NAME: &str = "Sonora";
+    const NAME: &str = "Anora";
     // `HKEY_CURRENT_USER` is the sign-extended 0x80000001.
     const HKCU: isize = 0x8000_0001u32 as i32 as isize;
     const REG_SZ: u32 = 1;
@@ -70,9 +70,9 @@ mod imp {
         #[test]
         fn registry_round_trip() {
             // A scratch key, never the real Run key.
-            let sub = r"Software\SonoraAutostartTest";
-            assert!(super::put(sub, "v", Some(r#""C:\x y\sonora.exe""#)));
-            assert_eq!(super::get(sub, "v").as_deref(), Some(r#""C:\x y\sonora.exe""#));
+            let sub = r"Software\AnoraAutostartTest";
+            assert!(super::put(sub, "v", Some(r#""C:\x y\anora.exe""#)));
+            assert_eq!(super::get(sub, "v").as_deref(), Some(r#""C:\x y\anora.exe""#));
             assert!(super::put(sub, "v", None));
             assert_eq!(super::get(sub, "v"), None);
             assert!(super::put(sub, "v", None), "deleting twice is fine");

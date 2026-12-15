@@ -291,6 +291,34 @@ dependencies = [
 ]
 
 [[package]]
+name = "anora"
+version = "1.3.0"
+dependencies = [
+ "anyhow",
+ "audio",
+ "auth",
+ "discord_rpc",
+ "env_logger",
+ "gpui-kit",
+ "image",
+ "log",
+ "model",
+ "open",
+ "parking_lot 0.13.0",
+ "providers",
+ "raw-window-handle",
+ "serde",
+ "serde_json",
+ "sha2 0.10.9",
+ "state",
+ "storage",
+ "tray-icon",
+ "ureq",
+ "windows 0.61.3",
+ "winresource",
+]
+
+[[package]]
 name = "anstream"
 version = "1.0.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -664,7 +692,7 @@ dependencies = [
 
 [[package]]
 name = "audio"
-version = "1.2.0"
+version = "1.3.0"
 dependencies = [
  "anyhow",
  "cpal",
@@ -679,7 +707,7 @@ dependencies = [
 
 [[package]]
 name = "auth"
-version = "1.2.0"
+version = "1.3.0"
 dependencies = [
  "anyhow",
  "base64 0.22.1",
@@ -1686,7 +1714,7 @@ dependencies = [
 
 [[package]]
 name = "discord_rpc"
-version = "1.2.0"
+version = "1.3.0"
 dependencies = [
  "anyhow",
  "log",
@@ -4947,7 +4975,7 @@ dependencies = [
 
 [[package]]
 name = "model"
-version = "1.2.0"
+version = "1.3.0"
 dependencies = [
  "serde",
 ]
@@ -6251,7 +6279,7 @@ dependencies = [
 
 [[package]]
 name = "providers"
-version = "1.2.0"
+version = "1.3.0"
 dependencies = [
  "anyhow",
  "audio",
@@ -7412,34 +7440,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "sonora"
-version = "1.2.0"
-dependencies = [
- "anyhow",
- "audio",
- "auth",
- "discord_rpc",
- "env_logger",
- "gpui-kit",
- "image",
- "log",
- "model",
- "open",
- "parking_lot 0.13.0",
- "providers",
- "raw-window-handle",
- "serde",
- "serde_json",
- "sha2 0.10.9",
- "state",
- "storage",
- "tray-icon",
- "ureq",
- "windows 0.61.3",
- "winresource",
-]
-
-[[package]]
 name = "spin"
 version = "0.9.9"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -7484,7 +7484,7 @@ checksum = "6ce2be8dc25455e1f91df71bfa12ad37d7af1092ae736f3a6cd0e37bc7810596"
 
 [[package]]
 name = "state"
-version = "1.2.0"
+version = "1.3.0"
 dependencies = [
  "model",
  "serde",
@@ -7499,7 +7499,7 @@ checksum = "a2eb9349b6444b326872e140eb1cf5e7c522154d69e7a0ffb0fb81c06b37543f"
 
 [[package]]
 name = "storage"
-version = "1.2.0"
+version = "1.3.0"
 dependencies = [
  "anyhow",
  "dirs 7.0.0",

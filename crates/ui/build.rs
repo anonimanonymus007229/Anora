@@ -24,13 +24,13 @@ fn main() {
     std::fs::write(Path::new(&std::env::var("OUT_DIR").unwrap()).join("web_assets.rs"), out).unwrap();
     println!("cargo::rerun-if-changed=icons/web");
     println!("cargo::rerun-if-changed=fonts");
-    println!("cargo::rerun-if-changed=assets/sonora.ico");
+    println!("cargo::rerun-if-changed=assets/anora.ico");
 
     // The exe's icon (resource 1, which the window and taskbar also use) and version info.
     #[cfg(windows)]
     if std::env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("windows") {
         let mut res = winresource::WindowsResource::new();
-        res.set_icon("assets/sonora.ico").set("ProductName", "Sonora").set("FileDescription", "Sonora").set("LegalCopyright", "GPL-3.0-or-later");
+        res.set_icon("assets/anora.ico").set("ProductName", "Anora").set("FileDescription", "Anora").set("LegalCopyright", "GPL-3.0-or-later");
         if let Err(e) = res.compile() {
             println!("cargo::warning=couldn't embed the icon: {e}");
         }

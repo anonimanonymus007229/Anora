@@ -11,11 +11,11 @@ use state::queue::SourceType;
 use state::ui::{LibrarySection, Route};
 
 use super::widgets::*;
-use crate::app::{Sonora, Page, Scope};
+use crate::app::{Anora, Page, Scope};
 use crate::art;
 use crate::theme::{TypeExt as _, size, ty};
 
-impl Sonora {
+impl Anora {
     pub fn render_page(&mut self, cx: &mut Context<Self>) -> AnyElement {
         let route = self.route().clone();
         match &route {
@@ -80,7 +80,7 @@ impl Sonora {
         let on_dark_tint = decoded.as_ref().map(|d| d.tint_is_dark).unwrap_or(false) && tint.is_some();
         let (title_c, sub_c) = if on_dark_tint { (hsla(0.0, 0.0, 1.0, 0.92), hsla(0.0, 0.0, 1.0, 0.64)) } else { (p.primary, p.secondary) };
         let art_el = artwork(self, header.thumbnail.as_deref(), 270.0, size::R_ART_LARGE, false, cx);
-        let source = Sonora::source(&header.title, kind, Some(id));
+        let source = Anora::source(&header.title, kind, Some(id));
         let total: u32 = tracks.iter().filter_map(|t| t.duration_sec).sum();
         let all = tracks.len();
         let tracks = self.filter_by_query(&tracks, cx);
@@ -186,7 +186,7 @@ impl Sonora {
             let ctx = RowContext {
                 id: "browse-tracks",
                 tracks: Rc::new(self.filter_explicit(&b.tracks)),
-                source: Sonora::source(&title, SourceType::Library, None),
+                source: Anora::source(&title, SourceType::Library, None),
                 show_art: true,
                 show_album: true,
                 numbered: false,
@@ -212,12 +212,12 @@ impl Sonora {
         let no_match = self.list_query(cx).filter(|_| tracks.is_empty());
         let section = if let Route::Library { section } = route { Some(*section) } else { None };
         let (t1, t2) = (tracks.clone(), tracks.clone());
-        let source = Sonora::source(title, if section == Some(LibrarySection::Local) { SourceType::Local } else { SourceType::Library }, None);
+        let source = Anora::source(title, if section == Some(LibrarySection::Local) { SourceType::Local } else { SourceType::Library }, None);
         let (s1, s2) = (source.clone(), source.clone());
         let ctx = RowContext { id: "tracks", tracks: tracks.clone(), source, show_art: true, show_album: true, numbered: false };
         let list = track_list(self, &ctx, cx);
         let empty = match section {
-            Some(LibrarySection::Local) => Some(empty_state(self, "folder", "No local music", "Add a folder in Settings › Library and Sonora will scan it.")),
+            Some(LibrarySection::Local) => Some(empty_state(self, "folder", "No local music", "Add a folder in Settings › Library and Anora will scan it.")),
             Some(LibrarySection::Downloads) => Some(empty_state(self, "download", "No downloads", "Choose Download on any song to keep it on this computer.")),
             _ => Some(empty_state(self, "clock", "No history", "Songs you play show up here.")),
         };
@@ -361,7 +361,7 @@ impl Sonora {
             sections.push(div().flex().flex_col().gap(px(10.0)).pb(px(28.0)).child(section_title(self, "Top Results")).child(grid(self, &top_cards, "top", cx)).into_any_element());
         }
         if !songs.is_empty() {
-            let ctx = RowContext { id: "songs", tracks: Rc::new(self.filter_explicit(&songs)), source: Sonora::source("Search", SourceType::Search, None), show_art: true, show_album: true, numbered: false };
+            let ctx = RowContext { id: "songs", tracks: Rc::new(self.filter_explicit(&songs)), source: Anora::source("Search", SourceType::Search, None), show_art: true, show_album: true, numbered: false };
             let list = track_list(self, &ctx, cx);
             sections.push(div().flex().flex_col().gap(px(6.0)).pb(px(28.0)).child(section_title(self, "Songs")).child(list).into_any_element());
         }
@@ -372,7 +372,7 @@ impl Sonora {
             }
         }
         if !videos.is_empty() {
-            let ctx = RowContext { id: "videos", tracks: Rc::new(videos), source: Sonora::source("Search", SourceType::Search, None), show_art: true, show_album: false, numbered: false };
+            let ctx = RowContext { id: "videos", tracks: Rc::new(videos), source: Anora::source("Search", SourceType::Search, None), show_art: true, show_album: false, numbered: false };
             let list = track_list(self, &ctx, cx);
             sections.push(div().flex().flex_col().gap(px(6.0)).child(section_title(self, "Videos")).child(list).into_any_element());
         }
@@ -387,7 +387,7 @@ impl Sonora {
         let p = self.palette;
         let rows: Vec<Track> = tracks.iter().filter_map(|t| self.module_track(&url, t)).collect();
         let badges: Vec<(bool, String)> = tracks.iter().map(|t| (t.is_hi_res, t.audio_quality.clone())).collect();
-        let ctx = RowContext { id: "module", tracks: Rc::new(rows), source: Sonora::source("Search", SourceType::Search, None), show_art: true, show_album: true, numbered: false };
+        let ctx = RowContext { id: "module", tracks: Rc::new(rows), source: Anora::source("Search", SourceType::Search, None), show_art: true, show_album: true, numbered: false };
         let list = track_list(self, &ctx, cx);
         let hi_res = badges.iter().filter(|b| b.0).count();
         div()

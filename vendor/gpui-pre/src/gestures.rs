@@ -45,7 +45,7 @@ fn movements_oppose(left: Point<Pixels>, right: Point<Pixels>) -> bool {
 pub struct OngoingScroll {
     last_event: Option<Instant>,
     axis: Option<Axis>,
-    /// Sonora: wheel distance still to travel, eased out frame by frame.
+    /// Anora: wheel distance still to travel, eased out frame by frame.
     smooth: Point<Pixels>,
     smooth_at: Option<std::time::Instant>,
 }

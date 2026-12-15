@@ -2592,7 +2592,7 @@ impl Interactivity {
             // were removed or the bounds became larger).
             let mut scroll_offset = scroll_offset.borrow_mut();
 
-            // Sonora: this frame's share of a wheel's smooth scroll.
+            // Anora: this frame's share of a wheel's smooth scroll.
             let smooth = self.ongoing_scroll.as_ref();
             if let Some(ongoing) = smooth {
                 let step = ongoing.borrow_mut().step_smooth();
@@ -3523,7 +3523,7 @@ impl Interactivity {
                             delta_x = Pixels::ZERO;
                         }
                     }
-                    // Sonora: a mouse wheel (whole lines per notch) glides
+                    // Anora: a mouse wheel (whole lines per notch) glides
                     // there over the next frames; a touchpad's precise deltas
                     // are already smooth and apply at once.
                     if !event.delta.precise()

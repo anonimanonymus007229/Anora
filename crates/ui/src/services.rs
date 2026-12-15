@@ -14,7 +14,7 @@ use providers::youtube::Credentials;
 use state::ui::Route;
 use storage::{Database, LocalTrack, Secrets};
 
-use crate::app::{Sonora, DownloadState, Page};
+use crate::app::{Anora, DownloadState, Page};
 
 const KEY_GOOGLE_CLIENT: &str = "google.client";
 const KEY_SPOTIFY_CLIENT: &str = "spotify.client";
@@ -41,10 +41,10 @@ pub const KEY_SPICY_LYRICS: &str = "spicy_lyrics.key";
 /// user's own (free at last.fm/api/account/create), kept in the keychain.
 /// The session key belongs to the user.
 pub fn lastfm_client() -> Option<providers::scrobble::LastFm> {
-    let built = std::env::var("SONORA_LASTFM_API_KEY")
+    let built = std::env::var("ANORA_LASTFM_API_KEY")
         .ok()
-        .or(option_env!("SONORA_LASTFM_API_KEY").map(String::from))
-        .zip(std::env::var("SONORA_LASTFM_SECRET").ok().or(option_env!("SONORA_LASTFM_SECRET").map(String::from)));
+        .or(option_env!("ANORA_LASTFM_API_KEY").map(String::from))
+        .zip(std::env::var("ANORA_LASTFM_SECRET").ok().or(option_env!("ANORA_LASTFM_SECRET").map(String::from)));
     let own = || {
         let v = Secrets.get_json::<serde_json::Value>(KEY_LASTFM_API)?;
         Some((v["key"].as_str()?.to_string(), v["secret"].as_str()?.to_string()))
@@ -70,7 +70,7 @@ pub fn flush_outbox(db: &Database, service: &str, send: impl Fn(&providers::scro
     }
 }
 
-impl Sonora {
+impl Anora {
     /// Signs requests in with whatever the keychain holds, at start and after a sign-in.
     pub fn connect_accounts(&mut self, cx: &mut Context<Self>) {
         let yt = self.yt.clone();
@@ -123,7 +123,7 @@ impl Sonora {
                         return;
                     }
                     // The paired browser sends its current login within half a
-                    // minute, and that signs Sonora back in (`SessionRefreshed`).
+                    // minute, and that signs Anora back in (`SessionRefreshed`).
                     Err(e) if this.follows_browser() => log::info!("YouTube Music sign-in: {e:#}; waiting for the browser's current login"),
                     Err(e) => this.toast_error(format!("YouTube Music sign-in: {e:#}")),
                 }
@@ -191,12 +191,12 @@ impl Sonora {
 
     // ---- Browser extension ---------------------------------------------------------------
 
-    /// Starts the extension bridge, once. A busy port (another Sonora open) only disables it.
+    /// Starts the extension bridge, once. A busy port (another Anora open) only disables it.
     pub fn start_bridge(&mut self) {
         match auth::bridge::Bridge::start() {
             Ok(b) => {
                 self.bridge = Some(b);
-                // The browser may have refreshed its login since Sonora last
+                // The browser may have refreshed its login since Anora last
                 // ran: ask for the current one rather than find out it's stale.
                 if auth::bridge::paired() && auth::google::from_browser() {
                     auth::bridge::request_session();
@@ -257,7 +257,7 @@ impl Sonora {
         let res = if spotify { auth::spotify_web::accept() } else { auth::google::accept_browser() };
         match res {
             Ok(true) => self.connect_accounts(cx),
-            Ok(false) => self.toast("Waiting for your browser: click Sync Now in the Sonora extension"),
+            Ok(false) => self.toast("Waiting for your browser: click Sync Now in the Anora extension"),
             Err(e) => self.toast_error(format!("{e:#}")),
         }
         cx.notify();
@@ -291,7 +291,7 @@ impl Sonora {
                     reconnect = true;
                 }
                 auth::bridge::Event::YouTubeSignedOut => {
-                    self.toast("Your browser signed out of YouTube; Sonora did too");
+                    self.toast("Your browser signed out of YouTube; Anora did too");
                     reconnect = true;
                 }
                 auth::bridge::Event::SpotifySignedIn => {
@@ -636,7 +636,7 @@ impl Sonora {
             self.toast_error("Add a Last.fm API key first");
             return;
         };
-        self.toast("Approve Sonora on last.fm in your browser");
+        self.toast("Approve Anora on last.fm in your browser");
         self.bg(
             cx,
             move || -> Result<(String, String)> {
@@ -1144,7 +1144,7 @@ pub fn spotify_library(client: Option<&str>) -> Result<Box<dyn providers::spotif
     if auth::spotify_web::signed_in() {
         return Ok(Box::new(WebLibrary::new(Box::new(|op, vars| auth::spotify_web::gql(op, vars)))));
     }
-    Err(anyhow!("Sign in to Spotify to import your playlists: pair the Sonora browser extension in Settings › Account, or sign in there with a client ID."))
+    Err(anyhow!("Sign in to Spotify to import your playlists: pair the Anora browser extension in Settings › Account, or sign in there with a client ID."))
 }
 
 #[cfg(test)]

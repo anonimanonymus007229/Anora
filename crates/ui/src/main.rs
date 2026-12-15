@@ -1,4 +1,4 @@
-//! Sonora for the desktop: a native gpui-kit port of the web app.
+//! Anora for the desktop: a native gpui-kit port of the web app.
 
 // A release build is a windowed app on Windows (no console beside it); a
 // debug build keeps the console for its log.
@@ -23,7 +23,7 @@ mod views;
 
 use gpui_kit::*;
 
-/// Logs to stderr and to `sonora.log` (rewritten each launch): beside the
+/// Logs to stderr and to `anora.log` (rewritten each launch): beside the
 /// exe for a development build (`target\…`), else in the app's data folder.
 fn init_logging() {
     use std::io::Write;
@@ -43,7 +43,7 @@ fn init_logging() {
     let exe_dir = std::env::current_exe().ok().and_then(|p| p.parent().map(|d| d.to_path_buf()));
     let dir = exe_dir.filter(|d| d.components().any(|c| c.as_os_str() == "target")).unwrap_or_else(storage::data_dir);
     let _ = std::fs::create_dir_all(&dir);
-    let file = std::fs::File::create(dir.join("sonora.log")).ok();
+    let file = std::fs::File::create(dir.join("anora.log")).ok();
     env_logger::Builder::from_env(env_logger::Env::default().default_filter_or("info,wgpu=warn,naga=warn"))
         .target(env_logger::Target::Pipe(Box::new(Tee(file))))
         .init();
@@ -69,14 +69,14 @@ fn main() {
             // own drag strip and controls (`views/title_bar.rs`); macOS keeps its
             // traffic lights over the sidebar.
             titlebar: Some(TitlebarOptions {
-                title: Some("Sonora".into()),
+                title: Some("Anora".into()),
                 appears_transparent: true,
                 traffic_light_position: Some(point(px(16.0), px(16.0))),
             }),
-            app_id: Some("app.sonora.desktop".into()),
+            app_id: Some("app.anora.desktop".into()),
             ..Default::default()
         };
-        gpui_kit::open_window(options, cx, |window, cx| cx.new(|cx| app::Sonora::new(window, cx))).detach_and_log_err(cx);
+        gpui_kit::open_window(options, cx, |window, cx| cx.new(|cx| app::Anora::new(window, cx))).detach_and_log_err(cx);
         cx.on_window_closed(|cx, _| {
             if cx.windows().is_empty() {
                 cx.quit();

@@ -1,5 +1,5 @@
 //! The browser-extension bridge: a small HTTP server on 127.0.0.1 that the
-//! Sonora extension hands the browser's YouTube Music and Spotify sessions
+//! Anora extension hands the browser's YouTube Music and Spotify sessions
 //! to, so signing in needs no developer client IDs.
 //!
 //! Who may talk to it:
@@ -294,20 +294,20 @@ fn serve(mut stream: TcpStream, pairing: &Mutex<Pairing>, tx: &Sender<Event>) ->
         name == "127.0.0.1" || name.eq_ignore_ascii_case("localhost")
     });
     if !origin_ok || !host_ok {
-        return respond(&mut stream, 403, &json!({ "error": "only the Sonora browser extension may connect" }));
+        return respond(&mut stream, 403, &json!({ "error": "only the Anora browser extension may connect" }));
     }
     let body: Value = serde_json::from_slice(&req.body).unwrap_or(Value::Null);
     let authorised = || req.bearer.as_deref().is_some_and(known_key);
     match (req.method.as_str(), req.path.as_str()) {
         ("GET", "/hello") => {
             let paired = authorised();
-            respond(&mut stream, 200, &json!({ "app": "sonora", "paired": paired, "wants": paired && WANT_SESSION.load(Ordering::Relaxed) }))
+            respond(&mut stream, 200, &json!({ "app": "anora", "paired": paired, "wants": paired && WANT_SESSION.load(Ordering::Relaxed) }))
         }
         ("POST", "/pair") => {
             let given = body["code"].as_str().unwrap_or_default().trim().to_string();
             let mut p = pairing.lock().unwrap();
             let Some((code, _)) = p.code.clone().filter(|(_, at)| at.elapsed() < PAIRING_TTL) else {
-                return respond(&mut stream, 409, &json!({ "error": "Open Sonora › Settings › Account and choose Pair Extension first." }));
+                return respond(&mut stream, 409, &json!({ "error": "Open Anora › Settings › Account and choose Pair Extension first." }));
             };
             if !same(&code, &given) {
                 p.tries += 1;
@@ -315,7 +315,7 @@ fn serve(mut stream: TcpStream, pairing: &Mutex<Pairing>, tx: &Sender<Event>) ->
                     p.code = None;
                     p.tries = 0;
                 }
-                return respond(&mut stream, 401, &json!({ "error": "That code doesn't match the one Sonora shows." }));
+                return respond(&mut stream, 401, &json!({ "error": "That code doesn't match the one Anora shows." }));
             }
             p.code = None;
             p.tries = 0;
@@ -333,7 +333,7 @@ fn serve(mut stream: TcpStream, pairing: &Mutex<Pairing>, tx: &Sender<Event>) ->
             let browser: String = body["browser"].as_str().unwrap_or("Your browser").chars().filter(|c| !c.is_control()).take(40).collect();
             let mut p = pairing.lock().unwrap();
             if p.refused_at.is_some_and(|at| at.elapsed() < REFUSED_HOLD) {
-                return respond(&mut stream, 403, &json!({ "state": "refused", "error": "Pairing was turned down in Sonora. Try again in a few minutes, or use the code." }));
+                return respond(&mut stream, 403, &json!({ "state": "refused", "error": "Pairing was turned down in Anora. Try again in a few minutes, or use the code." }));
             }
             let live = p.request.as_ref().filter(|r| r.state == RequestState::Waiting && r.at.elapsed() < REQUEST_TTL).map(|r| r.id.clone());
             let id = match live {
@@ -419,8 +419,8 @@ fn apply_youtube(v: &Value, tx: &Sender<Event>) -> Value {
                         crate::google::sign_out();
                         let _ = tx.send(Event::YouTubeSignedOut);
                     }
-                    Some(true) => log::info!("the browser dropped its YouTube cookies; Sonora's session still works, so it stays"),
-                    None => log::info!("the browser dropped its YouTube cookies; couldn't reach YouTube to check, so Sonora stays signed in"),
+                    Some(true) => log::info!("the browser dropped its YouTube cookies; Anora's session still works, so it stays"),
+                    None => log::info!("the browser dropped its YouTube cookies; couldn't reach YouTube to check, so Anora stays signed in"),
                 }
             }
             json!("signed out")
@@ -448,7 +448,7 @@ fn apply_spotify(v: &Value, tx: &Sender<Event>) -> Value {
                         crate::spotify_web::sign_out();
                         let _ = tx.send(Event::SpotifySignedOut);
                     }
-                    _ => log::info!("the browser dropped its Spotify cookie; Sonora's session stays"),
+                    _ => log::info!("the browser dropped its Spotify cookie; Anora's session stays"),
                 }
             }
             json!("signed out")
@@ -479,7 +479,7 @@ mod tests {
         assert!(r.starts_with("HTTP/1.1 403"), "{r}");
         // An extension is answered.
         let r = send("GET /hello HTTP/1.1\r\nHost: 127.0.0.1:1\r\nOrigin: chrome-extension://abc\r\n\r\n");
-        assert!(r.starts_with("HTTP/1.1 200") && r.contains("\"app\":\"sonora\""), "{r}");
+        assert!(r.starts_with("HTTP/1.1 200") && r.contains("\"app\":\"anora\""), "{r}");
         // Pairing without an offered code, then with a wrong one.
         let body = r#"{"code":"000000"}"#;
         let pair = format!("POST /pair HTTP/1.1\r\nHost: 127.0.0.1\r\nOrigin: chrome-extension://abc\r\nContent-Length: {}\r\n\r\n{body}", body.len());

@@ -9,7 +9,7 @@ use std::time::Instant;
 use gpui_kit::*;
 use model::Track;
 
-use crate::app::Sonora;
+use crate::app::Anora;
 use state::ui::SidePanel;
 use crate::theme::{TypeExt as _, ty};
 
@@ -81,7 +81,7 @@ impl QueueGap {
     }
 }
 
-impl Sonora {
+impl Anora {
     /// Whether a press on a song row may start a drag into Up Next.
     pub fn can_drag_songs(&self) -> bool {
         self.side_panel == Some(SidePanel::UpNext) || self.full_screen == Some(state::ui::FullScreenPanel::Queue)

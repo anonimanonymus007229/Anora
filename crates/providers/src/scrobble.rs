@@ -140,7 +140,7 @@ impl ListenBrainz {
             "track_metadata": {
                 "artist_name": s.artist,
                 "track_name": s.title,
-                "additional_info": { "media_player": "Sonora", "submission_client": "Sonora Desktop" }
+                "additional_info": { "media_player": "Anora", "submission_client": "Anora Desktop" }
             }
         });
         if s.duration_sec > 0 {

@@ -1,7 +1,7 @@
-# Sonora: how the BitChord web app maps to Rust
+# Anora: how the BitChord web app maps to Rust
 
 The web player (`web/app`, React 19 + Zustand + YouTube.js, ~41k lines) and its
-Electron shell (`web/desktop`) were ported to Sonora, a native app on `gpui-kit`
+Electron shell (`web/desktop`) were ported to Anora, a native app on `gpui-kit`
 0.13 (`longbridge/gpui-kit`). This file maps every web module to its Rust home
 and records what is ported, what is native-only, and what is still open.
 
@@ -16,7 +16,7 @@ desktop-native/
   crates/providers    youtube/ spotify/ modules/ lyrics/ local/ scrobble/ download/
   crates/auth         browser-extension bridge, Google device-code, Spotify PKCE, guest mode
   crates/discord_rpc  Discord Rich Presence over the local IPC pipe/socket
-  crates/ui           the gpui-kit app (binary `sonora`)
+  crates/ui           the gpui-kit app (binary `anora`)
   extension/          browser extension that hands the browser's sessions to the app
 ```
 
@@ -94,8 +94,8 @@ equalizer, skip silence, local library scanning, playback speed with pitch kept 
   (see `vendor/README.md`), so the lyrics glide and the gap dots breathe as smoothly as in Chrome.
   `Window::with_unsnapped_offset` and `views/glide.rs` move the lyric lines and words by fractions
   of a pixel (layout snaps every position to whole pixels), and every scrolling list eases a
-  mouse wheel's notch over ~180 ms. `SONORA_FPS=1` logs the full-screen player's frame rate; `SONORA_DEV_PLAYER=1` opens it at start (`=pill` only starts playback); `SONORA_SCROBBLE_DRY=1` logs scrobbles
-  instead of sending them. Logs also go to `sonora.log` (beside the exe for a dev build).
+  mouse wheel's notch over ~180 ms. `ANORA_FPS=1` logs the full-screen player's frame rate; `ANORA_DEV_PLAYER=1` opens it at start (`=pill` only starts playback); `ANORA_SCROBBLE_DRY=1` logs scrobbles
+  instead of sending them. Logs also go to `anora.log` (beside the exe for a dev build).
 - Listen Together: needs BitChord's relay server; the settings page says it is not available in this build.
 
 ## Not done yet
@@ -115,6 +115,6 @@ Rust 1.99 still gates both, so `.cargo/config.toml` turns them on for this works
 release where both are stable.
 
 ```
-cargo run -p sonora
+cargo run -p anora
 cargo test --workspace
 ```

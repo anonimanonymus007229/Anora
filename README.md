@@ -2,9 +2,9 @@
 
 <br/>
 
-<img src=".github/assets/logo.png" alt="Sonora" width="140" />
+<img src=".github/assets/logo.png" alt="Anora" width="140" />
 
-# Sonora
+# Anora
 
 **A native music player for YouTube Music, Spotify and your own files, with lyrics that keep time word by word.**
 
@@ -17,9 +17,9 @@
 ![No Electron](https://img.shields.io/badge/electron-none-c94fd8?style=flat-square&labelColor=121110)
 ![License](https://img.shields.io/badge/license-GPL--3.0-8a63d2?style=flat-square&labelColor=121110)
 
-[![Download](https://img.shields.io/badge/download-Sonora--Setup.exe-f3ede2?style=for-the-badge&labelColor=161412)](https://github.com/skidium/Sonora/releases/latest)
+[![Download](https://img.shields.io/badge/download-Anora--Setup.exe-f3ede2?style=for-the-badge&labelColor=161412)](https://github.com/skidium/Anora/releases/latest)
 
-[Download](https://github.com/skidium/Sonora/releases/latest) · [Features](#features) · [Getting started](#getting-started) · [How it works](#how-it-works) · [Keys](#keys) · [Credits](#credits) · [Disclaimer](#disclaimer)
+[Download](https://github.com/skidium/Anora/releases/latest) · [Features](#features) · [Getting started](#getting-started) · [How it works](#how-it-works) · [Keys](#keys) · [Credits](#credits) · [Disclaimer](#disclaimer)
 
 <br/>
 
@@ -36,15 +36,15 @@
 </div>
 
 > [!IMPORTANT]
-> Sonora is not made by, affiliated with, or endorsed by YouTube, Google, Spotify or any lyrics service. It uses your own sessions and the same web endpoints those sites use, which their terms may not allow. Read the [disclaimer](#disclaimer) before signing in.
+> Anora is not made by, affiliated with, or endorsed by YouTube, Google, Spotify or any lyrics service. It uses your own sessions and the same web endpoints those sites use, which their terms may not allow. Read the [disclaimer](#disclaimer) before signing in.
 
 ---
 
 ## Why
 
-Music on a PC usually means a browser tab or an Electron app, a few hundred megabytes for what is mostly a play button. Sonora is the player without the browser: written in Rust, drawn on the GPU with [GPUI](https://www.gpui.rs), and kept under **250 MB** of memory even with the full-screen player and lyrics open.
+Music on a PC usually means a browser tab or an Electron app, a few hundred megabytes for what is mostly a play button. Anora is the player without the browser: written in Rust, drawn on the GPU with [GPUI](https://www.gpui.rs), and kept under **250 MB** of memory even with the full-screen player and lyrics open.
 
-Sonora started as a native port of the [BitChord](https://bitchord.in) web app and keeps its look and behaviour, then adds what only a desktop app can do: its own audio engine, local files, downloads and a window that stays out of your way.
+Anora started as a native port of the [BitChord](https://bitchord.in) web app and keeps its look and behaviour, then adds what only a desktop app can do: its own audio engine, local files, downloads and a window that stays out of your way.
 
 ---
 
@@ -59,7 +59,7 @@ Sonora started as a native port of the [BitChord](https://bitchord.in) web app a
 #### Listening
 - **YouTube Music**: home, search, albums, artists, playlists, your library and history.
 - **Spotify playlists and liked songs**, matched to YouTube Music and played from there.
-- **Your own music**: add folders and Sonora scans them.
+- **Your own music**: add folders and Anora scans them.
 - **Downloads** with tags and artwork embedded.
 - **Artist pages** with full-bleed artwork, top songs, latest release and the bio.
 
@@ -80,8 +80,8 @@ Sonora started as a native port of the [BitChord](https://bitchord.in) web app a
 #### The app
 - **Full-screen player** with an animated backdrop drawn from the artwork.
 - **Last.fm and ListenBrainz scrobbling**: pauses count, skips after the threshold still count.
-- **Discord presence** through the local Discord app. Sonora never asks for your Discord token.
-- **Sign in from your browser**: the Sonora extension hands over your YouTube Music and Spotify sessions, so there's no password to type into the app.
+- **Discord presence** through the local Discord app. Anora never asks for your Discord token.
+- **Sign in from your browser**: the Anora extension hands over your YouTube Music and Spotify sessions, so there's no password to type into the app.
 - **Custom title bar**, light and dark themes, keyboard shortcuts for everything.
 
     </td>
@@ -96,15 +96,15 @@ Sonora started as a native port of the [BitChord](https://bitchord.in) web app a
 
 ### Install
 
-Get `Sonora-Setup-1.2.0.exe` from the [latest release](https://github.com/skidium/Sonora/releases/latest) and run it. It installs for your user only, so it doesn't ask for admin rights. It adds Sonora to the Start menu, and you remove it from **Settings → Apps** like anything else.
+Get `Anora-Setup-1.3.0.exe` from the [latest release](https://github.com/skidium/Anora/releases/latest) and run it. It installs for your user only, so it doesn't ask for admin rights. It adds Anora to the Start menu, and you remove it from **Settings → Apps** like anything else.
 
-If you used BitChord's desktop build before, Sonora moves its settings, library and sign-ins over the first time it starts.
+If you used BitChord's desktop build before, Anora moves its settings, library and sign-ins over the first time it starts.
 
 ### Sign in
 
-The first time Sonora opens, a short setup guide walks you through adding the browser extension, pairing it and connecting Last.fm. You can open it again from **Settings › Desktop**.
+The first time Anora opens, a short setup guide walks you through adding the browser extension, pairing it and connecting Last.fm. You can open it again from **Settings › Desktop**.
 
-To do it by hand, open **Settings › Account**. Either pair the browser extension in [`extension/`](extension/) (load it unpacked in Chrome, Edge, Brave or Firefox) so Sonora follows the YouTube Music and Spotify accounts you use there, or sign in with Google directly. Everything Sonora keeps for an account goes in Windows Credential Manager, never in a file.
+To do it by hand, open **Settings › Account**. Either pair the browser extension in [`extension/`](extension/) (load it unpacked in Chrome, Edge, Brave or Firefox) so Anora follows the YouTube Music and Spotify accounts you use there, or sign in with Google directly. Everything Anora keeps for an account goes in Windows Credential Manager, never in a file.
 
 ### From source
 
@@ -117,38 +117,38 @@ To do it by hand, open **Settings › Account**. Either pair the browser extensi
 #### Run it
 
 ```powershell
-git clone https://github.com/skidium/Sonora.git
-cd Sonora
-cargo run --release -p sonora
+git clone https://github.com/skidium/Anora.git
+cd Anora
+cargo run --release -p anora
 ```
 
 Some sign-ins need keys of your own, read at build time or at launch from the environment. None are required to play music:
 
 | Variable | For |
 |---|---|
-| `SONORA_GOOGLE_CLIENT_ID`, `SONORA_GOOGLE_CLIENT_SECRET` | Signing in with Google without the extension |
-| `SONORA_SPOTIFY_CLIENT_ID` | Spotify's official API instead of the browser session |
-| `SONORA_LASTFM_API_KEY`, `SONORA_LASTFM_SECRET` | A built-in Last.fm app (otherwise you paste your own in Settings) |
+| `ANORA_GOOGLE_CLIENT_ID`, `ANORA_GOOGLE_CLIENT_SECRET` | Signing in with Google without the extension |
+| `ANORA_SPOTIFY_CLIENT_ID` | Spotify's official API instead of the browser session |
+| `ANORA_LASTFM_API_KEY`, `ANORA_LASTFM_SECRET` | A built-in Last.fm app (otherwise you paste your own in Settings) |
 
 #### Build the installer
 
 Install [Inno Setup 6](https://jrsoftware.org/isinfo.php), then:
 
 ```powershell
-cargo build --release -p sonora
-iscc installer\sonora.iss
+cargo build --release -p anora
+iscc installer\anora.iss
 ```
 
-You get `target\installer\Sonora-Setup-1.2.0.exe`.
+You get `target\installer\Anora-Setup-1.3.0.exe`.
 
 ---
 
 ## How it works
 
 ```
-Sonora/
+Anora/
 ├── crates/
-│   ├── ui/           # The window and every screen, on gpui-kit. Binary: sonora
+│   ├── ui/           # The window and every screen, on gpui-kit. Binary: anora
 │   ├── state/        # Queue, player state machine, settings, sleep timer, scrobble rules
 │   ├── audio/        # Decoding, decks, gapless, crossfade, Automix, EQ, speed
 │   ├── providers/    # YouTube Music, Spotify, lyrics, local files, downloads, scrobbling
@@ -161,7 +161,7 @@ Sonora/
 └── vendor/gpui-pre/  # GPUI with a few patches (smooth wheel scrolling, sub-pixel text, title-bar hit testing)
 ```
 
-**Playing.** Sonora talks to YouTube Music's own InnerTube API, resolves a direct audio stream and plays it through its own engine (Symphonia to decode, cpal to output). Two decks make gapless playback, crossfades and Automix possible.
+**Playing.** Anora talks to YouTube Music's own InnerTube API, resolves a direct audio stream and plays it through its own engine (Symphonia to decode, cpal to output). Two decks make gapless playback, crossfades and Automix possible.
 
 **Lyrics.** Every enabled provider is asked at once and the best answer by your priority wins. TTML, enhanced LRC, karaoke formats (KRC, QRC, NetEase YRC), PetitLyrics' WSY and Spicy Lyrics' JSON all become one model of lines, words and syllables, which the lyrics view animates.
 
@@ -202,9 +202,9 @@ Sonora/
 
 ## Credits
 
-Sonora is a fork of **[BitChord](https://bitchord.in)** and its web player, whose design, lyrics model and much of whose logic it ports to Rust. Thanks to the BitChord contributors.
+Anora is a fork of **[BitChord](https://bitchord.in)** and its web player, whose design, lyrics model and much of whose logic it ports to Rust. Thanks to the BitChord contributors.
 
-Lyrics come from the community and the services listed above; Sonora shows the credit each one sends. The DM Sans typeface is under the SIL Open Font License ([`crates/ui/fonts/DMSans-OFL.txt`](crates/ui/fonts/DMSans-OFL.txt)). The UI is built on [gpui-kit](https://github.com/longbridge/gpui-component) and Zed's [GPUI](https://www.gpui.rs).
+Lyrics come from the community and the services listed above; Anora shows the credit each one sends. The DM Sans typeface is under the SIL Open Font License ([`crates/ui/fonts/DMSans-OFL.txt`](crates/ui/fonts/DMSans-OFL.txt)). The UI is built on [gpui-kit](https://github.com/longbridge/gpui-component) and Zed's [GPUI](https://www.gpui.rs).
 
 ---
 
@@ -212,7 +212,7 @@ Lyrics come from the community and the services listed above; Sonora shows the c
 
 <h2><a id="disclaimer"></a>Disclaimer</h2>
 
-Sonora is an independent, unofficial client. It is **not** associated with YouTube, Google, Spotify, Apple, Last.fm, Discord or any lyrics provider.
+Anora is an independent, unofficial client. It is **not** associated with YouTube, Google, Spotify, Apple, Last.fm, Discord or any lyrics provider.
 
 It doesn't host or store anyone's music. It plays what your own accounts can already reach, through the same endpoints their websites use, which may be against those services' terms. **You use it at your own risk.**
 
@@ -222,4 +222,4 @@ It doesn't host or store anyone's music. It plays what your own accounts can alr
 
 ## License
 
-Sonora is free software under the [GNU General Public License v3.0](LICENSE), the same licence as BitChord. You may share and change it under the GPL's terms; a build you distribute must come with its source.
+Anora is free software under the [GNU General Public License v3.0](LICENSE), the same licence as BitChord. You may share and change it under the GPL's terms; a build you distribute must come with its source.

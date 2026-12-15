@@ -12,7 +12,7 @@ use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
 use super::widgets::svg_icon;
-use crate::app::Sonora;
+use crate::app::Anora;
 
 /// The drag strip's height (web: `h-8`).
 pub const DRAG_HEIGHT: f32 = 32.0;
@@ -38,7 +38,7 @@ enum Control {
     Close,
 }
 
-impl Sonora {
+impl Anora {
     pub fn render_title_bar(&self, window: &Window) -> AnyElement {
         // In OS full screen there's no window to move or resize.
         if window.is_fullscreen() {

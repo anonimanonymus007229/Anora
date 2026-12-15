@@ -11,7 +11,7 @@ use model::{ItemKind, MusicItem, Shelf, ShelfLayout, Track, format_duration};
 use state::queue::{QueueSource, SourceType};
 use state::ui::Route;
 
-use crate::app::{Sonora, DownloadState};
+use crate::app::{Anora, DownloadState};
 use crate::assets::icon;
 use crate::theme::{TypeExt as _, size, ty};
 
@@ -20,7 +20,7 @@ pub fn svg_icon(name: &str, px_size: f32, color: Hsla) -> Svg {
 }
 
 /// Artwork at `size` px with the token radius; a placeholder until it loads.
-pub fn artwork(app: &mut Sonora, url: Option<&str>, size_px: f32, radius: f32, round: bool, cx: &mut Context<Sonora>) -> AnyElement {
+pub fn artwork(app: &mut Anora, url: Option<&str>, size_px: f32, radius: f32, round: bool, cx: &mut Context<Anora>) -> AnyElement {
     let p = app.palette;
     let sized = url.map(|u| {
         if u.starts_with("http") { providers::youtube::artwork::at_pixels(u, (size_px * 2.0).max(120.0) as u32) } else { u.to_string() }
@@ -45,9 +45,9 @@ pub fn icon_button(
     name: &str,
     icon_px: f32,
     color: Hsla,
-    app: &Sonora,
-    on_click: impl Fn(&mut Sonora, &mut Window, &mut Context<Sonora>) + 'static,
-    cx: &mut Context<Sonora>,
+    app: &Anora,
+    on_click: impl Fn(&mut Anora, &mut Window, &mut Context<Anora>) + 'static,
+    cx: &mut Context<Anora>,
 ) -> Stateful<Div> {
     let hover = app.palette.hover;
     div()
@@ -63,7 +63,7 @@ pub fn icon_button(
         .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| on_click(this, window, cx)))
 }
 
-pub fn explicit_badge(app: &Sonora) -> Div {
+pub fn explicit_badge(app: &Anora) -> Div {
     div()
         .flex_none()
         .px(px(3.0))
@@ -76,11 +76,11 @@ pub fn explicit_badge(app: &Sonora) -> Div {
         .child("E")
 }
 
-pub fn section_title(app: &Sonora, text: impl Into<SharedString>) -> Div {
+pub fn section_title(app: &Anora, text: impl Into<SharedString>) -> Div {
     div().ty(ty::TITLE_2_EMPHASIZED).text_color(app.palette.primary).child(text.into())
 }
 
-pub fn page_title(app: &Sonora, text: impl Into<SharedString>) -> Div {
+pub fn page_title(app: &Anora, text: impl Into<SharedString>) -> Div {
     // web PageHeader: pt-8, header-emphasized.
     div().pt(px(32.0)).ty(ty::HEADER_EMPHASIZED).text_color(app.palette.primary).pb(px(14.0)).child(text.into())
 }
@@ -91,9 +91,9 @@ pub fn pill_button(
     icon_name: Option<&str>,
     label: impl Into<SharedString>,
     filled: bool,
-    app: &Sonora,
-    on_click: impl Fn(&mut Sonora, &mut Window, &mut Context<Sonora>) + 'static,
-    cx: &mut Context<Sonora>,
+    app: &Anora,
+    on_click: impl Fn(&mut Anora, &mut Window, &mut Context<Anora>) + 'static,
+    cx: &mut Context<Anora>,
 ) -> Stateful<Div> {
     let p = app.palette;
     let (bg, fg) = if filled { (p.key_bg, hsla(0.0, 0.0, 1.0, 1.0)) } else { (p.shelf_bg, p.key) };
@@ -117,7 +117,7 @@ pub fn pill_button(
 
 /// A list's search: a round button the pill buttons' height that widens into
 /// a field (the search page's pill, smaller) and back.
-pub fn list_search(app: &Sonora, cx: &mut Context<Sonora>) -> AnyElement {
+pub fn list_search(app: &Anora, cx: &mut Context<Anora>) -> AnyElement {
     let p = app.palette;
     let open = app.list_search_for.as_ref() == Some(app.route());
     if !open {
@@ -177,7 +177,7 @@ pub fn list_search(app: &Sonora, cx: &mut Context<Sonora>) -> AnyElement {
 }
 
 /// A switch styled like the web's toggles, using gpui-component's Switch.
-pub fn switch(id: impl Into<ElementId>, on: bool, app: &Sonora, set: impl Fn(&mut Sonora, bool, &mut Context<Sonora>) + 'static, cx: &mut Context<Sonora>) -> AnyElement {
+pub fn switch(id: impl Into<ElementId>, on: bool, app: &Anora, set: impl Fn(&mut Anora, bool, &mut Context<Anora>) + 'static, cx: &mut Context<Anora>) -> AnyElement {
     gpui_kit::component::switch::Switch::new(id)
         .checked(on)
         .color(app.palette.green)
@@ -190,9 +190,9 @@ pub fn segmented<T: Clone + PartialEq + 'static>(
     id: &'static str,
     options: Vec<(T, SharedString)>,
     selected: &T,
-    app: &Sonora,
-    on_pick: impl Fn(&mut Sonora, T, &mut Context<Sonora>) + 'static,
-    cx: &mut Context<Sonora>,
+    app: &Anora,
+    on_pick: impl Fn(&mut Anora, T, &mut Context<Anora>) + 'static,
+    cx: &mut Context<Anora>,
 ) -> Div {
     let p = app.palette;
     let on_pick = std::rc::Rc::new(on_pick);
@@ -220,7 +220,7 @@ pub fn segmented<T: Clone + PartialEq + 'static>(
 /// The track context menu (web `TrackMenu.tsx`): Play Next, Add to Queue,
 /// Start Station, Favourite, Add to Playlist, Download, Go to Album/Artist,
 /// Song Info, Copy Link.
-pub fn track_menu(menu: PopupMenu, track: &Track, app: WeakEntity<Sonora>, cx: &App) -> PopupMenu {
+pub fn track_menu(menu: PopupMenu, track: &Track, app: WeakEntity<Anora>, cx: &App) -> PopupMenu {
     let Some(entity) = app.upgrade() else { return menu };
     let a = entity.read(cx);
     let liked = a.liked.contains(&track.video_id);
@@ -228,7 +228,7 @@ pub fn track_menu(menu: PopupMenu, track: &Track, app: WeakEntity<Sonora>, cx: &
     let is_yt = !track.video_id.contains(':');
     let playlists: Vec<(String, String)> = Vec::new();
     let _ = playlists;
-    let item = |label: &str, icon_name: &str, t: &Track, f: fn(&mut Sonora, Track, &mut Context<Sonora>)| {
+    let item = |label: &str, icon_name: &str, t: &Track, f: fn(&mut Anora, Track, &mut Context<Anora>)| {
         let t = t.clone();
         let e = app.clone();
         PopupMenuItem::new(label.to_string()).icon(Icon::empty().path(icon(icon_name))).on_click(move |_, _, cx| {
@@ -296,7 +296,7 @@ pub struct RowContext {
 
 /// One row of a track list (web `TrackRow`): number or artwork, title and
 /// artist, album, duration, a "…" menu, the playing indicator.
-pub fn track_row(app: &mut Sonora, ctx: &RowContext, i: usize, cx: &mut Context<Sonora>) -> AnyElement {
+pub fn track_row(app: &mut Anora, ctx: &RowContext, i: usize, cx: &mut Context<Anora>) -> AnyElement {
     let p = app.palette;
     let t = ctx.tracks[i].clone();
     let playing_id = app.player.current().map(|e| e.track.video_id.clone());
@@ -415,7 +415,7 @@ const WINDOWED_FROM: usize = 60;
 /// Rows built above and below the visible ones, so a fast scroll never shows a gap.
 const OVERSCAN: f32 = 12.0;
 
-pub fn track_list(app: &mut Sonora, ctx: &RowContext, cx: &mut Context<Sonora>) -> Div {
+pub fn track_list(app: &mut Anora, ctx: &RowContext, cx: &mut Context<Anora>) -> Div {
     let n = ctx.tracks.len();
     if n <= WINDOWED_FROM {
         let rows: Vec<AnyElement> = (0..n).map(|i| track_row(app, ctx, i, cx)).collect();
@@ -472,7 +472,7 @@ pub fn track_list(app: &mut Sonora, ctx: &RowContext, cx: &mut Context<Sonora>) 
 // ---- lockups & shelves ---------------------------------------------------------------
 
 /// A square (or round, for artists) lockup: artwork, title, subtitle.
-pub fn card(app: &mut Sonora, item: &MusicItem, id: (&'static str, usize), width: f32, cx: &mut Context<Sonora>) -> AnyElement {
+pub fn card(app: &mut Anora, item: &MusicItem, id: (&'static str, usize), width: f32, cx: &mut Context<Anora>) -> AnyElement {
     let p = app.palette;
     let round = item.kind == ItemKind::Artist;
     let wide = item.wide;
@@ -510,7 +510,7 @@ pub fn card(app: &mut Sonora, item: &MusicItem, id: (&'static str, usize), width
                 .when(!item.subtitle.is_empty(), |d| d.child(div().truncate().ty(ty::BODY).text_color(p.secondary).child(item.subtitle.clone()))),
         )
         .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
-            this.play_item(&it, Sonora::source(&it.title, SourceType::Home, Some(&it.id)), cx);
+            this.play_item(&it, Anora::source(&it.title, SourceType::Home, Some(&it.id)), cx);
         }))
         .context_menu(move |menu, _, cx| match &menu_track {
             Some(t) => track_menu(menu, t, weak.clone(), cx),
@@ -519,10 +519,10 @@ pub fn card(app: &mut Sonora, item: &MusicItem, id: (&'static str, usize), width
         .into_any_element()
 }
 
-pub fn shelf_view(app: &mut Sonora, shelf: &Shelf, n: usize, cx: &mut Context<Sonora>) -> AnyElement {
+pub fn shelf_view(app: &mut Anora, shelf: &Shelf, n: usize, cx: &mut Context<Anora>) -> AnyElement {
     use super::shelf::{ShelfKind, shelf_scroller, shelf_title};
     let p = app.palette;
-    let open = shelf.see_all.clone().map(|link| -> Box<dyn Fn(&mut Sonora, &mut Window, &mut Context<Sonora>)> {
+    let open = shelf.see_all.clone().map(|link| -> Box<dyn Fn(&mut Anora, &mut Window, &mut Context<Anora>)> {
         Box::new(move |this, _, cx| this.navigate(Route::Browse { id: link.browse_id.clone(), params: link.params.clone() }, cx))
     });
     let header = div()
@@ -538,7 +538,7 @@ pub fn shelf_view(app: &mut Sonora, shelf: &Shelf, n: usize, cx: &mut Context<So
             let ctx = RowContext {
                 id: leak_id(n),
                 tracks: std::rc::Rc::new(tracks),
-                source: Sonora::source(&shelf.title, SourceType::Home, None),
+                source: Anora::source(&shelf.title, SourceType::Home, None),
                 show_art: true,
                 show_album: false,
                 numbered: false,
@@ -564,7 +564,7 @@ pub fn shelf_view(app: &mut Sonora, shelf: &Shelf, n: usize, cx: &mut Context<So
 }
 
 /// Track rows stacked four to a column, `width` wide.
-pub fn track_columns(app: &mut Sonora, ctx: &RowContext, width: f32, cx: &mut Context<Sonora>) -> Vec<AnyElement> {
+pub fn track_columns(app: &mut Anora, ctx: &RowContext, width: f32, cx: &mut Context<Anora>) -> Vec<AnyElement> {
     let rows: Vec<AnyElement> = (0..ctx.tracks.len()).map(|i| track_row(app, ctx, i, cx)).collect();
     let cols = ctx.tracks.len().div_ceil(4).max(1);
     let mut columns: Vec<Vec<AnyElement>> = (0..cols).map(|_| Vec::new()).collect();
@@ -574,7 +574,7 @@ pub fn track_columns(app: &mut Sonora, ctx: &RowContext, width: f32, cx: &mut Co
     columns.into_iter().map(|c| div().w(px(width)).flex_none().flex().flex_col().children(c).into_any_element()).collect()
 }
 
-pub fn grid(app: &mut Sonora, items: &[MusicItem], id: &'static str, cx: &mut Context<Sonora>) -> Div {
+pub fn grid(app: &mut Anora, items: &[MusicItem], id: &'static str, cx: &mut Context<Anora>) -> Div {
     let cards: Vec<AnyElement> = items.iter().enumerate().map(|(i, it)| card(app, it, (id, i), 170.0, cx)).collect();
     div().flex().flex_wrap().gap(px(20.0)).children(cards)
 }
@@ -624,7 +624,7 @@ pub fn skeleton(id: impl Into<ElementId>, w: f32, h: f32, radius: f32, p: &crate
         .into_any_element()
 }
 
-pub fn loading(app: &Sonora) -> AnyElement {
+pub fn loading(app: &Anora) -> AnyElement {
     let p = app.palette;
     div()
         .flex()
@@ -636,7 +636,7 @@ pub fn loading(app: &Sonora) -> AnyElement {
         .into_any_element()
 }
 
-pub fn failure(app: &Sonora, message: &str, cx: &mut Context<Sonora>) -> AnyElement {
+pub fn failure(app: &Anora, message: &str, cx: &mut Context<Anora>) -> AnyElement {
     let p = app.palette;
     div()
         .flex()
@@ -650,7 +650,7 @@ pub fn failure(app: &Sonora, message: &str, cx: &mut Context<Sonora>) -> AnyElem
         .into_any_element()
 }
 
-pub fn empty_state(app: &Sonora, icon_name: &str, title: &str, body: &str) -> AnyElement {
+pub fn empty_state(app: &Anora, icon_name: &str, title: &str, body: &str) -> AnyElement {
     let p = app.palette;
     div()
         .flex()

@@ -1,7 +1,7 @@
 //! Offline downloads (web: `playback/download.ts`, desktop `downloads.ts`):
 //! the stream is saved as a file in the download folder and tagged with the
 //! title, artist, album, track number, cover art and lyrics, plus a
-//! `SONORA_SOURCE=<videoId>` comment so the library knows where it came from.
+//! `ANORA_SOURCE=<videoId>` comment so the library knows where it came from.
 
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
@@ -101,7 +101,7 @@ pub fn tag_file(path: &Path, meta: &DownloadMeta) -> Result<()> {
     if let Some(y) = meta.year {
         tag.insert_text(ItemKey::Year, y.to_string());
     }
-    tag.set_comment(format!("SONORA_SOURCE={}", meta.video_id));
+    tag.set_comment(format!("ANORA_SOURCE={}", meta.video_id));
     if let Some(lyrics) = &meta.lyrics {
         tag.insert_text(ItemKey::Lyrics, lyrics.clone());
     }

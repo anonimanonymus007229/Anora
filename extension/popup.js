@@ -11,7 +11,7 @@ function describe(signedIn, shared, result) {
   if (!signedIn) return 'Not signed in in this browser';
   if (!shared) return 'Not shared';
   if (result && result !== 'ok') return result;
-  return 'Shared with Sonora';
+  return 'Shared with Anora';
 }
 
 async function refresh() {
@@ -28,12 +28,12 @@ async function refresh() {
   if (s.paired && s.last && !s.last.ok) say(s.last.error, true);
   if (!s.paired) {
     const asks = {
-      waiting: 'Waiting for you to choose Allow in Sonora…',
-      refused: 'Sonora turned pairing down. Ask again, or use a code.',
-      expired: 'Nobody answered in Sonora. Ask again.',
+      waiting: 'Waiting for you to choose Allow in Anora…',
+      refused: 'Anora turned pairing down. Ask again, or use a code.',
+      expired: 'Nobody answered in Anora. Ask again.',
     };
     $('ask-state').textContent =
-      s.app !== 'running' ? 'Open Sonora, and this extension asks it to pair.' : (s.asking ? asks.waiting : asks[s.pairAsk?.state] ?? 'Asking Sonora to pair…');
+      s.app !== 'running' ? 'Open Anora, and this extension asks it to pair.' : (s.asking ? asks.waiting : asks[s.pairAsk?.state] ?? 'Asking Anora to pair…');
     $('ask').disabled = s.app !== 'running' || s.asking;
   }
 }
@@ -43,7 +43,7 @@ $('ask').addEventListener('click', async () => {
   const pending = send({ type: 'ask' });
   setTimeout(refresh, 300);
   const r = await pending;
-  if (r.ok) say('Paired. Sonora is signed in with this browser.');
+  if (r.ok) say('Paired. Anora is signed in with this browser.');
   else if (r.error) say(r.error, true);
   refresh();
 });
@@ -56,7 +56,7 @@ $('pair-form').addEventListener('submit', async (event) => {
   say('Pairing…');
   const r = await send({ type: 'pair', code: $('code').value.replace(/\D/g, '') });
   if (r.ok) {
-    say('Paired. Sonora is signed in with this browser.');
+    say('Paired. Anora is signed in with this browser.');
     $('code').value = '';
   } else say(r.error, true);
   refresh();
@@ -70,7 +70,7 @@ $('sync').addEventListener('click', async () => {
 
 $('unpair').addEventListener('click', async () => {
   await send({ type: 'unpair' });
-  say('Unpaired. Sonora keeps its current sign-in until you sign out there.');
+  say('Unpaired. Anora keeps its current sign-in until you sign out there.');
   refresh();
 });
 

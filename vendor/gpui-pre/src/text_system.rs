@@ -54,7 +54,7 @@ pub const SUBPIXEL_VARIANTS_X: u8 = 4;
 
 /// Number of subpixel glyph variants along the Y axis.
 ///
-/// Sonora: 4 (upstream: 1). Text that glides vertically (the lyrics) moves
+/// Anora: 4 (upstream: 1). Text that glides vertically (the lyrics) moves
 /// in quarter-pixel steps instead of whole-pixel jumps, as a browser's
 /// composited layers do.
 pub const SUBPIXEL_VARIANTS_Y: u8 = 4;

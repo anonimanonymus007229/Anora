@@ -169,7 +169,7 @@ impl Spotify {
 //
 // `api.spotify.com/v1` answers the web player's token with 429 almost at once;
 // the web player itself reads the library through GraphQL at
-// `api-partner.spotify.com/pathfinder`, and so does Sonora's extension. The
+// `api-partner.spotify.com/pathfinder`, and so does Anora's extension. The
 // request side (token, client token, query hashes) lives in `auth::spotify_web`;
 // this side shapes the answers.
 

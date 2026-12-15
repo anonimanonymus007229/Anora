@@ -1065,7 +1065,7 @@ pub(crate) struct Frame {
     pub(crate) input_handlers: Vec<Option<PlatformInputHandler>>,
     pub(crate) tooltip_requests: Vec<Option<TooltipRequest>>,
     pub(crate) cursor_styles: Vec<CursorStyleRequest>,
-    /// Sonora: hitboxes of things you click (click or drag handlers, a
+    /// Anora: hitboxes of things you click (click or drag handlers, a
     /// non-arrow cursor), which a `WindowControlArea::Drag` under them gives way to.
     pub(crate) no_drag_hitboxes: Vec<HitboxId>,
     pub(crate) painted_images: Vec<RenderImageParams>,
@@ -1480,7 +1480,7 @@ pub struct Window {
     pub(crate) text_style_stack: Vec<TextStyleRefinement>,
     pub(crate) rendered_entity_stack: Vec<EntityId>,
     pub(crate) element_offset_stack: Vec<Point<Pixels>>,
-    /// Sonora: a fractional offset added to layout bounds after pixel
+    /// Anora: a fractional offset added to layout bounds after pixel
     /// snapping (see `with_unsnapped_offset`).
     pub(crate) unsnapped_offset: Point<Pixels>,
     pub(crate) element_opacity: f32,
@@ -1510,7 +1510,7 @@ pub struct Window {
     modifiers: Modifiers,
     capslock: Capslock,
     scale_factor: f32,
-    /// Sonora: the app's own zoom (Ctrl +/−), as in a browser: content is
+    /// Anora: the app's own zoom (Ctrl +/−), as in a browser: content is
     /// laid out in a viewport `zoom` times smaller and drawn `zoom` times
     /// larger, so the layout is the same at every size.
     zoom: f32,
@@ -2546,7 +2546,7 @@ impl Window {
                     .update(&mut cx, |_, window, _cx| {
                         for (area, hitbox) in &window.rendered_frame.window_control_hitboxes {
                             if window.mouse_hit_test.ids.contains(&hitbox.id) {
-                                // Sonora: a drag area gives way to anything clickable
+                                // Anora: a drag area gives way to anything clickable
                                 // under the pointer (Electron's `no-drag` on buttons,
                                 // links and inputs), so controls drawn in the title
                                 // bar's strip take their own clicks.
@@ -3774,12 +3774,12 @@ impl Window {
         self.scale_factor
     }
 
-    /// Sonora: the app's zoom (1.0 = 100 %).
+    /// Anora: the app's zoom (1.0 = 100 %).
     pub fn zoom(&self) -> f32 {
         self.zoom
     }
 
-    /// Sonora: zooms the whole window like a browser does. Layout happens in
+    /// Anora: zooms the whole window like a browser does. Layout happens in
     /// a viewport `zoom` times smaller and everything is drawn `zoom` times
     /// larger (text and images rasterised at the new size, so still sharp);
     /// pointer positions are mapped back, so hit-testing and title-bar
@@ -3808,7 +3808,7 @@ impl Window {
         self.mouse_position = zoom_point(self.platform_window.mouse_position(), inv);
     }
 
-    /// Sonora: platform (unzoomed) coordinates of incoming input mapped into
+    /// Anora: platform (unzoomed) coordinates of incoming input mapped into
     /// the zoomed layout's coordinates.
     fn unzoom_input(&self, event: PlatformInput) -> PlatformInput {
         if self.zoom == 1.0 {
@@ -5569,7 +5569,7 @@ impl Window {
     }
 
     /// Like [`Self::paint_quad`], but keeps the quad's fractional bounds
-    /// instead of snapping its edges to device pixels (Sonora). For small
+    /// instead of snapping its edges to device pixels (Anora). For small
     /// round shapes that animate their size: snapped, width and height round
     /// apart from the radius and the circle wobbles between shapes.
     pub fn paint_quad_unsnapped(&mut self, quad: PaintQuad) {
@@ -6369,7 +6369,7 @@ impl Window {
     }
 
     /// Moves the elements laid out inside `f` by `offset` without snapping it
-    /// to device pixels (Sonora). Text moved this way lands on its exact
+    /// to device pixels (Anora). Text moved this way lands on its exact
     /// fractional position (glyphs have sub-pixel variants on both axes), so
     /// slow motion glides instead of stepping a pixel at a time, as a
     /// browser's composited transform does. Quads still snap when painted.
@@ -6403,7 +6403,7 @@ impl Window {
         hitbox
     }
 
-    /// Sonora: marks `hitbox` as something clicked, not a window drag area.
+    /// Anora: marks `hitbox` as something clicked, not a window drag area.
     pub(crate) fn insert_no_drag_hitbox(&mut self, hitbox: &Hitbox) {
         self.next_frame.no_drag_hitboxes.push(hitbox.id);
     }
@@ -12413,12 +12413,12 @@ mod inspector_tests {
     }
 }
 
-/// Sonora: a point scaled by the app's zoom (or its inverse).
+/// Anora: a point scaled by the app's zoom (or its inverse).
 pub(crate) fn zoom_point(p: Point<Pixels>, k: f32) -> Point<Pixels> {
     point(p.x * k, p.y * k)
 }
 
-/// Sonora: bounds scaled by the app's zoom (or its inverse).
+/// Anora: bounds scaled by the app's zoom (or its inverse).
 pub(crate) fn zoom_bounds(b: Bounds<Pixels>, k: f32) -> Bounds<Pixels> {
     Bounds::new(zoom_point(b.origin, k), size(b.size.width * k, b.size.height * k))
 }

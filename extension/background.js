@@ -1,16 +1,16 @@
-// Sonora Desktop Sign-in: hands this browser's YouTube Music and Spotify
-// sessions to the Sonora desktop app over 127.0.0.1, so the app needs no
+// Anora Desktop Sign-in: hands this browser's YouTube Music and Spotify
+// sessions to the Anora desktop app over 127.0.0.1, so the app needs no
 // developer client IDs (desktop-native/crates/auth/src/bridge.rs).
 //
 // What leaves the browser, and only to the paired app on this computer:
 // - YouTube: the Cookie header music.youtube.com would send.
 // - Spotify: the sp_dc cookie.
 // Nothing is sent anywhere else. Pairing gives this extension a key; every
-// hand-off carries it. It pairs by itself: when Sonora is running and this
+// hand-off carries it. It pairs by itself: when Anora is running and this
 // browser isn't paired, it asks the app, and the user allows it there. The
-// six-digit code Sonora shows still works as the manual way.
+// six-digit code Anora shows still works as the manual way.
 //
-// It looks in every half minute. When Sonora wants the current login (it just
+// It looks in every half minute. When Anora wants the current login (it just
 // started, or YouTube stopped accepting its copy), it is sent straight away,
 // so the app signs itself back in instead of showing you signed out.
 
@@ -109,14 +109,14 @@ async function pushNow(force) {
       last = { ok: false, state: 'error', result: json, error: [json.youtube, json.spotify].filter((v) => !served(v)).join(' · '), at: Date.now() };
     } else if (status === 401) {
       await api.storage.local.remove('key');
-      last = { ok: false, state: 'unpaired', error: 'Sonora forgot this browser. Pair again.', at: Date.now() };
+      last = { ok: false, state: 'unpaired', error: 'Anora forgot this browser. Pair again.', at: Date.now() };
     } else if (status === 200) {
       last = { ok: true, state: 'synced', result: json, print, at: Date.now() };
     } else {
       last = { ok: false, state: 'error', error: json.error ?? `HTTP ${status}`, at: Date.now() };
     }
   } catch {
-    last = { ok: false, state: 'offline', error: "Sonora isn't running.", at: Date.now() };
+    last = { ok: false, state: 'offline', error: "Anora isn't running.", at: Date.now() };
   }
   await api.storage.local.set({ last });
   return last;
@@ -127,7 +127,7 @@ async function pair(code) {
   try {
     response = await call('/pair', { method: 'POST', body: { code: String(code).trim() } });
   } catch {
-    return { ok: false, error: "Sonora isn't running. Open the app and try again." };
+    return { ok: false, error: "Anora isn't running. Open the app and try again." };
   }
   if (response.status !== 200 || !response.json.key) {
     return { ok: false, error: response.json.error ?? `HTTP ${response.status}` };
@@ -175,11 +175,11 @@ async function askNow(manual) {
   try {
     response = await call('/pair/request', { method: 'POST', body: { browser: browserName() } });
   } catch {
-    return { ok: false, state: 'offline', error: "Sonora isn't running." };
+    return { ok: false, state: 'offline', error: "Anora isn't running." };
   }
   if (response.status === 403) {
     await api.storage.local.set({ pairAsk: { state: 'refused', at: Date.now() } });
-    return { ok: false, state: 'refused', error: response.json.error ?? 'Sonora turned pairing down.' };
+    return { ok: false, state: 'refused', error: response.json.error ?? 'Anora turned pairing down.' };
   }
   if (response.status !== 202 || !response.json.request) {
     return { ok: false, state: 'error', error: response.json.error ?? `HTTP ${response.status}` };
@@ -203,10 +203,10 @@ async function askNow(manual) {
       return { ok: true, state: 'paired', last: await push(true) };
     }
     await api.storage.local.set({ pairAsk: { state: state ?? 'gone', at: Date.now() } });
-    return { ok: false, state, error: state === 'refused' ? 'Sonora turned pairing down.' : 'Sonora stopped waiting. Try again.' };
+    return { ok: false, state, error: state === 'refused' ? 'Anora turned pairing down.' : 'Anora stopped waiting. Try again.' };
   }
   await api.storage.local.set({ pairAsk: { state: 'expired', at: Date.now() } });
-  return { ok: false, state: 'expired', error: 'Nobody answered in Sonora. Try again.' };
+  return { ok: false, state: 'expired', error: 'Nobody answered in Anora. Try again.' };
 }
 
 async function status() {
@@ -214,7 +214,7 @@ async function status() {
   let app = 'offline';
   try {
     const { json } = await call('/hello', { key: s.key });
-    app = json.app === 'sonora' ? 'running' : 'offline';
+    app = json.app === 'anora' ? 'running' : 'offline';
     if (app === 'running' && s.key && json.paired === false) {
       await api.storage.local.remove('key');
       s.key = null;
@@ -248,7 +248,7 @@ api.cookies.onChanged.addListener(({ cookie }) => {
   debounce = setTimeout(() => push(false), 2000);
 });
 
-api.alarms.create('sonora-sync', { periodInMinutes: 0.5 });
+api.alarms.create('anora-sync', { periodInMinutes: 0.5 });
 /**
  * Pairs by asking when unpaired, then hands the sessions over: at once when
  * the app asks for them (`wants`), else when they changed or are 15 minutes old.
@@ -258,15 +258,15 @@ async function wake(force) {
   if (s.key && !force) {
     try {
       const { json } = await call('/hello', { key: s.key });
-      if (json.app === 'sonora' && json.paired === false) {
-        // Sonora forgot this browser (Unpair there): ask again.
+      if (json.app === 'anora' && json.paired === false) {
+        // Anora forgot this browser (Unpair there): ask again.
         await api.storage.local.remove('key');
         s.key = null;
       } else if (json.wants) {
         force = true;
       }
     } catch {
-      return { ok: false, state: 'offline', error: "Sonora isn't running." };
+      return { ok: false, state: 'offline', error: "Anora isn't running." };
     }
   }
   if (!s.key) {
@@ -277,7 +277,7 @@ async function wake(force) {
 }
 
 api.alarms.onAlarm.addListener((alarm) => {
-  if (alarm.name === 'sonora-sync') wake(false);
+  if (alarm.name === 'anora-sync') wake(false);
 });
 api.runtime.onStartup.addListener(() => wake(true));
 api.runtime.onInstalled.addListener(() => wake(true));

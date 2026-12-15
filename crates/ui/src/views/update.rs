@@ -4,11 +4,11 @@
 use gpui_kit::*;
 
 use super::widgets::*;
-use crate::app::{Sonora, UpdateState};
+use crate::app::{Anora, UpdateState};
 use crate::motion::{ease_out_panel, ms};
 use crate::theme::{TypeExt as _, ty};
 
-impl Sonora {
+impl Anora {
     pub fn render_update(&mut self, cx: &mut Context<Self>) -> Option<AnyElement> {
         let u = self.update.as_ref()?;
         let p = self.palette;
@@ -16,9 +16,9 @@ impl Sonora {
         let page = u.release.page_url.clone();
         let state = u.state.clone();
         let (title, body): (String, String) = match &state {
-            UpdateState::Offered => ("Update available".into(), format!("Sonora {version} is ready to install. You have {}.", crate::updater::current())),
-            UpdateState::Downloading(f) => (format!("Downloading Sonora {version}"), format!("{:.0}%", f * 100.0)),
-            UpdateState::Installing => (format!("Installing Sonora {version}"), "Sonora will close and open again by itself.".into()),
+            UpdateState::Offered => ("Update available".into(), format!("Anora {version} is ready to install. You have {}.", crate::updater::current())),
+            UpdateState::Downloading(f) => (format!("Downloading Anora {version}"), format!("{:.0}%", f * 100.0)),
+            UpdateState::Installing => (format!("Installing Anora {version}"), "Anora will close and open again by itself.".into()),
             UpdateState::Failed(e) => ("Update didn't finish".into(), e.clone()),
         };
         let buttons = match &state {

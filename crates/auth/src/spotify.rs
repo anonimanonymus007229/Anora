@@ -19,7 +19,7 @@ const TOKEN_URL: &str = "https://accounts.spotify.com/api/token";
 const KEY_TOKENS: &str = "spotify.tokens";
 
 pub fn client_id_from_env() -> Option<String> {
-    std::env::var("SONORA_SPOTIFY_CLIENT_ID").ok().or(option_env!("SONORA_SPOTIFY_CLIENT_ID").map(String::from))
+    std::env::var("ANORA_SPOTIFY_CLIENT_ID").ok().or(option_env!("ANORA_SPOTIFY_CLIENT_ID").map(String::from))
 }
 
 pub fn redirect_uri(port: u16) -> String {

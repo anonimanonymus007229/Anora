@@ -15,7 +15,7 @@ use state::ui::Route;
 
 use super::shelf::{shelf_row, shelf_title};
 use super::widgets::*;
-use crate::app::Sonora;
+use crate::app::Anora;
 use crate::assets::icon;
 use crate::theme::{Palette, TypeExt as _, hex, ty};
 
@@ -104,7 +104,7 @@ fn latest_release(shelves: &[Shelf]) -> Option<MusicItem> {
     best.map(|(i, _)| i.clone())
 }
 
-impl Sonora {
+impl Anora {
     /// Apple Music's art for an artist, fetched once per name in the background.
     fn apple_artist(&mut self, name: &str, cx: &mut Context<Self>) -> Option<AppleArtistArt> {
         let key = providers::apple::normalized(name);
@@ -158,7 +158,7 @@ impl Sonora {
         let hero_h = (full_w / aspect).clamp(340.0, 704.0_f32.min(vh * 0.82).max(340.0));
 
         let top = Rc::new(self.filter_explicit(&a.top_songs));
-        let source = Sonora::source(&format!("{}: Top Songs", a.name), SourceType::Artist, Some(&a.id));
+        let source = Anora::source(&format!("{}: Top Songs", a.name), SourceType::Artist, Some(&a.id));
         let (t1, s1) = (top.clone(), source.clone());
 
         // ---- the name: Apple's title logo, else the name in type
@@ -292,7 +292,7 @@ impl Sonora {
             let decoded = sized.as_deref().and_then(|u| self.artwork(u, side, cx));
             let r = px(crate::theme::size::R_ART_LARGE);
             let (open_a, open_b) = (item.clone(), item.clone());
-            let src = Sonora::source(&item.title, SourceType::Album, Some(&item.id));
+            let src = Anora::source(&item.title, SourceType::Album, Some(&item.id));
             let src2 = src.clone();
             let card = div()
                 .flex()
@@ -345,7 +345,7 @@ impl Sonora {
             let gap = if vw >= 1000.0 { 20.0 } else { 10.0 };
             let ctx = RowContext { id: "top-songs", tracks: top.clone(), source, show_art: true, show_album: false, numbered: false };
             let columns = track_columns(self, &ctx, col, cx);
-            let open = a.top_songs_see_all.clone().map(|link| -> Box<dyn Fn(&mut Sonora, &mut Window, &mut Context<Sonora>)> {
+            let open = a.top_songs_see_all.clone().map(|link| -> Box<dyn Fn(&mut Anora, &mut Window, &mut Context<Anora>)> {
                 Box::new(move |this, _, cx| this.navigate(Route::Playlist { id: link.browse_id.trim_start_matches("VL").to_string() }, cx))
             });
             let mut title = Some(shelf_title(self, "top-songs-title", "Top Songs".into(), open, cx));

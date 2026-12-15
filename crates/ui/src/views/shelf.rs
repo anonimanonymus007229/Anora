@@ -10,7 +10,7 @@ use std::time::Instant;
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
-use crate::app::Sonora;
+use crate::app::Anora;
 use crate::assets::icon;
 use crate::theme::{TypeExt as _, size, ty};
 
@@ -57,7 +57,7 @@ impl ShelfMotion {
     }
 }
 
-impl Sonora {
+impl Anora {
     /// The page's content width and side gutter, as last laid out.
     pub fn page_box(&self) -> (f32, f32) {
         (self.page_layout.0.max(200.0), self.page_layout.1)
@@ -89,13 +89,13 @@ impl Sonora {
 
 /// A row of `columns`, each `col` wide with `gap` between, that bleeds into
 /// the page's gutters and pages sideways with the hover arrows.
-pub fn shelf_scroller(app: &mut Sonora, key: impl Into<SharedString>, columns: Vec<AnyElement>, col: f32, gap: f32, cx: &mut Context<Sonora>) -> AnyElement {
+pub fn shelf_scroller(app: &mut Anora, key: impl Into<SharedString>, columns: Vec<AnyElement>, col: f32, gap: f32, cx: &mut Context<Anora>) -> AnyElement {
     let items = columns.into_iter().enumerate().map(|(i, c)| (c, col, if i == 0 { 0.0 } else { gap })).collect();
     shelf_row(app, key, items, cx)
 }
 
 /// The same row with items of their own widths: (item, width, space before it).
-pub fn shelf_row(app: &mut Sonora, key: impl Into<SharedString>, items: Vec<(AnyElement, f32, f32)>, cx: &mut Context<Sonora>) -> AnyElement {
+pub fn shelf_row(app: &mut Anora, key: impl Into<SharedString>, items: Vec<(AnyElement, f32, f32)>, cx: &mut Context<Anora>) -> AnyElement {
     let key: SharedString = key.into();
     let p = app.palette;
     let (width, gutter) = app.page_box();
@@ -117,7 +117,7 @@ pub fn shelf_row(app: &mut Sonora, key: impl Into<SharedString>, items: Vec<(Any
     }
     let at_start = offset <= 2.0;
     let at_end = offset >= max - 2.0;
-    let arrow = |id: &'static str, glyph: &'static str, dir: f32, hidden: bool, left: bool, cx: &mut Context<Sonora>| {
+    let arrow = |id: &'static str, glyph: &'static str, dir: f32, hidden: bool, left: bool, cx: &mut Context<Anora>| {
         let group = key.clone();
         let key = key.clone();
         let stops = stops.clone();
@@ -194,7 +194,7 @@ pub fn shelf_row(app: &mut Sonora, key: impl Into<SharedString>, items: Vec<(Any
 }
 
 /// A shelf's title: a link with a chevron when there's a page behind it.
-pub fn shelf_title(app: &Sonora, id: impl Into<ElementId>, title: SharedString, on_open: Option<Box<dyn Fn(&mut Sonora, &mut Window, &mut Context<Sonora>)>>, cx: &mut Context<Sonora>) -> AnyElement {
+pub fn shelf_title(app: &Anora, id: impl Into<ElementId>, title: SharedString, on_open: Option<Box<dyn Fn(&mut Anora, &mut Window, &mut Context<Anora>)>>, cx: &mut Context<Anora>) -> AnyElement {
     let p = app.palette;
     let linked = on_open.is_some();
     let id = id.into();

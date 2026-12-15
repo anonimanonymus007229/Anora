@@ -1,10 +1,10 @@
 //! Screenshot mode, for the README's pictures: off unless its variables are set.
 //!
-//! - `SONORA_SHOWCASE_NAME=skidium`: the account name shown (sidebar, the
+//! - `ANORA_SHOWCASE_NAME=skidium`: the account name shown (sidebar, the
 //!   home strapline that names the account).
-//! - `SONORA_SHOWCASE_HIDE=title|title`: home songs whose titles start with
+//! - `ANORA_SHOWCASE_HIDE=title|title`: home songs whose titles start with
 //!   one of these are left out...
-//! - `SONORA_SHOWCASE_FILL=artist|artist`: ...and their places taken by songs
+//! - `ANORA_SHOWCASE_FILL=artist|artist`: ...and their places taken by songs
 //!   of these artists, in turn.
 
 use model::{HomePage, ItemKind, MusicItem};
@@ -19,14 +19,14 @@ fn list(name: &str) -> Vec<String> {
 }
 
 pub fn account(mut a: Account) -> Account {
-    if let Some(name) = var("SONORA_SHOWCASE_NAME") {
+    if let Some(name) = var("ANORA_SHOWCASE_NAME") {
         a.name = name;
     }
     a
 }
 
 pub fn home(yt: &YouTube, mut page: HomePage) -> HomePage {
-    let name = var("SONORA_SHOWCASE_NAME");
+    let name = var("ANORA_SHOWCASE_NAME");
     let real = yt.account().ok().map(|a| a.name);
     if let (Some(name), Some(real)) = (&name, &real) {
         for shelf in &mut page.shelves {
@@ -35,7 +35,7 @@ pub fn home(yt: &YouTube, mut page: HomePage) -> HomePage {
             }
         }
     }
-    let hide = list("SONORA_SHOWCASE_HIDE");
+    let hide = list("ANORA_SHOWCASE_HIDE");
     if hide.is_empty() {
         return page;
     }
@@ -44,7 +44,7 @@ pub fn home(yt: &YouTube, mut page: HomePage) -> HomePage {
     let hidden = |item: &MusicItem| hide.iter().any(|h| fold(&item.title).starts_with(&fold(h)));
     // Songs of the chosen artists not already on the page, taken in turn.
     let shown: Vec<String> = page.shelves.iter().flat_map(|s| s.items.iter().map(|i| i.id.clone())).collect();
-    let mut pools: Vec<std::vec::IntoIter<MusicItem>> = list("SONORA_SHOWCASE_FILL")
+    let mut pools: Vec<std::vec::IntoIter<MusicItem>> = list("ANORA_SHOWCASE_FILL")
         .iter()
         .map(|artist| {
             let songs = yt.search(artist, Some(SearchFilter::Songs)).map(|r| r.songs).unwrap_or_default();

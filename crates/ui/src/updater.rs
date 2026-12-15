@@ -1,7 +1,7 @@
 //! Updates from the project's GitHub releases: the newest release's
 //! installer is downloaded, checked against the SHA-256 GitHub publishes for
-//! it, and run silently; it closes Sonora, installs over it and starts it
-//! again (`/RELAUNCH=1`, see `installer/sonora.iss`).
+//! it, and run silently; it closes Anora, installs over it and starts it
+//! again (`/RELAUNCH=1`, see `installer/anora.iss`).
 
 use anyhow::{anyhow, bail, Context as _, Result};
 use sha2::{Digest, Sha256};
@@ -9,8 +9,8 @@ use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU32, Ordering};
 
-const LATEST: &str = "https://api.github.com/repos/skidium/Sonora/releases/latest";
-const AGENT: &str = concat!("Sonora/", env!("CARGO_PKG_VERSION"), " (update check)");
+const LATEST: &str = "https://api.github.com/repos/skidium/Anora/releases/latest";
+const AGENT: &str = concat!("Anora/", env!("CARGO_PKG_VERSION"), " (update check)");
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct Release {
@@ -37,7 +37,7 @@ pub fn newer(a: &str, b: &str) -> bool {
     !a.is_empty() && a > b
 }
 
-/// Sonora runs from an installation the installer made (not a build folder
+/// Anora runs from an installation the installer made (not a build folder
 /// or a copy), so an update has something to replace.
 pub fn installed() -> bool {
     std::env::current_exe().ok().and_then(|e| e.parent().map(|d| d.join("unins000.exe").exists())).unwrap_or(false)
@@ -58,7 +58,7 @@ pub fn check() -> Result<Option<Release>> {
     }
     let asset = v["assets"]
         .as_array()
-        .and_then(|a| a.iter().find(|x| x["name"].as_str().is_some_and(|n| n.starts_with("Sonora-Setup") && n.ends_with(".exe"))))
+        .and_then(|a| a.iter().find(|x| x["name"].as_str().is_some_and(|n| n.starts_with("Anora-Setup") && n.ends_with(".exe"))))
         .ok_or_else(|| anyhow!("the release {tag} has no installer"))?;
     Ok(Some(Release {
         version: tag.trim_start_matches(['v', 'V']).to_string(),
@@ -66,7 +66,7 @@ pub fn check() -> Result<Option<Release>> {
         installer_name: asset["name"].as_str().unwrap_or_default().to_string(),
         size: asset["size"].as_u64().unwrap_or(0),
         sha256: asset["digest"].as_str().and_then(|d| d.strip_prefix("sha256:")).map(|d| d.to_lowercase()),
-        page_url: v["html_url"].as_str().unwrap_or("https://github.com/skidium/Sonora/releases").to_string(),
+        page_url: v["html_url"].as_str().unwrap_or("https://github.com/skidium/Anora/releases").to_string(),
     }))
 }
 
@@ -76,7 +76,7 @@ pub fn download(r: &Release, progress: &AtomicU32) -> Result<PathBuf> {
     if !r.installer_url.starts_with("https://github.com/") {
         bail!("unexpected download address");
     }
-    let dir = std::env::temp_dir().join("Sonora-update");
+    let dir = std::env::temp_dir().join("Anora-update");
     std::fs::create_dir_all(&dir)?;
     let name = Path::new(&r.installer_name).file_name().ok_or_else(|| anyhow!("bad installer name"))?;
     let path = dir.join(name);
@@ -113,7 +113,7 @@ pub fn download(r: &Release, progress: &AtomicU32) -> Result<PathBuf> {
     }
 }
 
-/// Starts the installer over this installation; Sonora must quit right after.
+/// Starts the installer over this installation; Anora must quit right after.
 pub fn install(installer: &Path) -> Result<()> {
     let exe = std::env::current_exe()?;
     let dir = exe.parent().ok_or_else(|| anyhow!("no install folder"))?;

@@ -403,7 +403,7 @@ impl Default for DiscordSettings {
             show_buttons: true,
             buttons: vec![
                 PresenceButton { label: "Listen on YouTube Music".into(), url: "https://music.youtube.com/watch?v={video_id}".into(), shown: true },
-                PresenceButton { label: "Get Sonora".into(), url: "https://github.com/skidium/Sonora".into(), shown: true },
+                PresenceButton { label: "Get Anora".into(), url: "https://github.com/skidium/Anora".into(), shown: true },
             ],
         }
     }
@@ -450,7 +450,7 @@ pub enum DownloadQuality {
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct DownloadSettings {
-    /// `None` means `<Music>/Sonora`.
+    /// `None` means `<Music>/Anora`.
     pub folder: Option<String>,
     pub quality: DownloadQuality,
     pub embed_artwork: bool,

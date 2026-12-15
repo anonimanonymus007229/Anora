@@ -16,18 +16,20 @@ use rusqlite::{Connection, OptionalExtension, params};
 use serde::{Deserialize, Serialize};
 use state::Settings;
 
-pub const APP_DIR: &str = "Sonora";
-const KEYRING_SERVICE: &str = "app.sonora.desktop";
-/// What the app was called before Sonora: its folders and keychain entries
-/// move over the first time they're needed.
-const LEGACY_APP_DIR: &str = "BitChord";
-const LEGACY_KEYRING_SERVICE: &str = "in.bitchord.desktop";
+pub const APP_DIR: &str = "Anora";
+const KEYRING_SERVICE: &str = "app.anora.desktop";
+/// What the app was called before Anora, newest first: its folders and
+/// keychain entries move over the first time they're needed.
+const LEGACY_APP_DIRS: [&str; 2] = ["Sonora", "BitChord"];
+const LEGACY_KEYRING_SERVICES: [&str; 2] = ["app.sonora.desktop", "in.bitchord.desktop"];
 
-/// `base/Sonora`, after moving `base/Sonora` there if only that exists.
+/// `base/Anora`, after moving an older name's folder there if only that exists.
 fn app_dir_in(base: PathBuf) -> PathBuf {
     let dir = base.join(APP_DIR);
-    let legacy = base.join(LEGACY_APP_DIR);
-    if !dir.exists() && legacy.is_dir() {
+    if dir.exists() {
+        return dir;
+    }
+    if let Some(legacy) = LEGACY_APP_DIRS.iter().map(|n| base.join(n)).find(|p| p.is_dir()) {
         if let Err(e) = std::fs::rename(&legacy, &dir) {
             log::warn!("couldn't move {} to {}: {e}", legacy.display(), dir.display());
             return legacy;
@@ -36,7 +38,7 @@ fn app_dir_in(base: PathBuf) -> PathBuf {
     dir
 }
 
-/// Where the app's files live: `%APPDATA%\Sonora`, `~/Library/Application Support/Sonora`, `~/.local/share/Sonora`.
+/// Where the app's files live: `%APPDATA%\Anora`, `~/Library/Application Support/Anora`, `~/.local/share/Anora`.
 pub fn data_dir() -> PathBuf {
     static DIR: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
     DIR.get_or_init(|| app_dir_in(dirs::data_dir().unwrap_or_else(|| PathBuf::from(".")))).clone()
@@ -51,13 +53,16 @@ pub fn cache_dir() -> PathBuf {
     .clone()
 }
 
-/// `<Music>/Sonora`, the default download folder (`<Music>/Sonora` while
-/// that holds earlier downloads and there is no Sonora folder yet; music
+/// `<Music>/Anora`, the default download folder (an older name's folder while
+/// that holds earlier downloads and there is no Anora folder yet; music
 /// folders aren't moved, the user may keep other things there).
 pub fn default_download_dir() -> PathBuf {
     let base = dirs::audio_dir().or_else(dirs::home_dir).unwrap_or_else(|| PathBuf::from("."));
-    let legacy = base.join(LEGACY_APP_DIR);
-    if !base.join(APP_DIR).exists() && legacy.is_dir() { legacy } else { base.join(APP_DIR) }
+    let dir = base.join(APP_DIR);
+    if dir.exists() {
+        return dir;
+    }
+    LEGACY_APP_DIRS.iter().map(|n| base.join(n)).find(|p| p.is_dir()).unwrap_or(dir)
 }
 
 // ---- Settings --------------------------------------------------------------------------
@@ -73,13 +78,23 @@ impl SettingsStore {
 
     /// A missing or unreadable file gives the defaults; a corrupt one is kept aside.
     pub fn load(&self) -> Settings {
-        match std::fs::read_to_string(&self.path) {
+        let mut settings: Settings = match std::fs::read_to_string(&self.path) {
             Ok(text) => serde_json::from_str(&text).unwrap_or_else(|_| {
                 let _ = std::fs::rename(&self.path, self.path.with_extension("json.bad"));
                 Settings::default()
             }),
             Err(_) => Settings::default(),
+        };
+        // The Discord button saved under the old name points at a repository that's gone.
+        for b in &mut settings.discord.buttons {
+            if b.url == "https://github.com/skidium/Sonora" {
+                b.url = "https://github.com/skidium/Anora".into();
+                if b.label == "Get Sonora" {
+                    b.label = "Get Anora".into();
+                }
+            }
         }
+        settings
     }
 
     pub fn save(&self, settings: &Settings) -> Result<()> {
@@ -114,9 +129,11 @@ impl Secrets {
         if let Some(value) = Self::entry(key).ok()?.get_password().ok() {
             return Some(value);
         }
-        // Saved before the rename: move it to Sonora's service.
-        let legacy = keyring::Entry::new(LEGACY_KEYRING_SERVICE, key).ok()?;
-        let value = legacy.get_password().ok()?;
+        // Saved before the rename: move it to Anora's service.
+        let (legacy, value) = LEGACY_KEYRING_SERVICES
+            .iter()
+            .filter_map(|s| keyring::Entry::new(s, key).ok())
+            .find_map(|e| e.get_password().ok().map(|v| (e, v)))?;
         if Self::set_one(key, &value).is_ok() {
             let _ = legacy.delete_credential();
         }
@@ -598,12 +615,26 @@ mod tests {
 
     #[test]
     fn settings_file_round_trip() {
-        let dir = std::env::temp_dir().join(format!("sonora-test-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("anora-test-{}", std::process::id()));
         let store = SettingsStore::new(&dir);
         let mut s = Settings::default();
         s.playback.volume = 0.3;
         store.save(&s).unwrap();
         assert_eq!(store.load().playback.volume, 0.3);
         let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn an_older_names_folder_moves_to_anora() {
+        let base = std::env::temp_dir().join(format!("anora-rename-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        std::fs::create_dir_all(base.join("Sonora")).unwrap();
+        std::fs::write(base.join("Sonora/settings.json"), "{}").unwrap();
+        std::fs::create_dir_all(base.join("BitChord")).unwrap();
+        let dir = super::app_dir_in(base.clone());
+        assert_eq!(dir, base.join("Anora"));
+        assert!(dir.join("settings.json").exists(), "the newest old name wins");
+        assert!(!base.join("Sonora").exists() && base.join("BitChord").exists());
+        let _ = std::fs::remove_dir_all(base);
     }
 }

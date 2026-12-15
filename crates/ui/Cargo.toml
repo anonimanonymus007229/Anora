@@ -1,6 +1,6 @@
 [package]
-name = "sonora"
-description = "Sonora: a native music player for YouTube Music, Spotify and your own files"
+name = "anora"
+description = "Anora: a native music player for YouTube Music, Spotify and your own files"
 version.workspace = true
 edition.workspace = true
 license.workspace = true

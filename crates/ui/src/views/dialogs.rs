@@ -10,7 +10,7 @@ use gpui_kit::*;
 use model::{Track, format_duration};
 
 use super::widgets::*;
-use crate::app::{Sonora, now_ms};
+use crate::app::{Anora, now_ms};
 use crate::theme::{TypeExt as _, ty};
 
 #[derive(Clone)]
@@ -34,7 +34,7 @@ fn row(label: &str, value: String, p: &crate::theme::Palette) -> Div {
         .child(div().flex_1().ty(ty::BODY).text_color(p.primary).child(value))
 }
 
-impl Sonora {
+impl Anora {
     pub fn open_song_info(&mut self, track: Track, cx: &mut Context<Self>) {
         self.dialog = Some(DialogRequest::SongInfo(track));
         cx.notify();
@@ -172,7 +172,7 @@ impl Sonora {
                                 .flex_col()
                                 .gap(px(12.0))
                                 .child(div().ty(ty::BODY_TALL).text_color(p.secondary).child(format!(
-                                    "The Sonora extension in {browser} wants to sign Sonora in with that browser's YouTube Music and Spotify sessions. Allow it only if you just installed or opened the extension."
+                                    "The Anora extension in {browser} wants to sign Anora in with that browser's YouTube Music and Spotify sessions. Allow it only if you just installed or opened the extension."
                                 )))
                                 .child(div().flex().justify_end().gap(px(8.0)).child(button("pair-refuse", "Don't Allow", false, false)).child(button("pair-allow", "Allow", true, true))),
                         )

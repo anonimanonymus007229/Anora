@@ -37,7 +37,7 @@ use gpui_kit::*;
 
 use providers::lyrics::{Alignment, LyricClock, LyricLine, LyricWord, LyricsResult, SourceState};
 
-use crate::app::{Sonora, LyricsState};
+use crate::app::{Anora, LyricsState};
 use crate::assets::icon;
 use crate::theme::{FONT_LYRICS, TypeExt as _, ty};
 use crate::views::transport::pill_loader;
@@ -189,7 +189,7 @@ fn through(start: u64, end: u64, at: f64) -> f32 {
     providers::lyrics::progress(start, end, at)
 }
 
-impl Sonora {
+impl Anora {
     pub fn render_lyrics(&mut self, big: bool, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let dark_surface = big || self.palette.dark;
         let p = if big { self.palette.full_screen() } else { self.palette };
@@ -683,7 +683,7 @@ impl Sonora {
     }
 }
 
-impl Sonora {
+impl Anora {
     /// "Letter-by-letter lyrics": the word laid out letter by letter, the same
     /// wipe running across it, and each letter lifting 3 px as the wipe
     /// reaches it, instead of the whole word at its start.
@@ -974,7 +974,7 @@ fn empty(big: bool, primary: Hsla, secondary: Hsla, title: &str, body: &str) -> 
 }
 
 /// The provider picker: Best available, each enabled source with how it answered, and the settings.
-fn provider_menu(menu: gpui_kit::component::menu::PopupMenu, weak: WeakEntity<Sonora>, cx: &App) -> gpui_kit::component::menu::PopupMenu {
+fn provider_menu(menu: gpui_kit::component::menu::PopupMenu, weak: WeakEntity<Anora>, cx: &App) -> gpui_kit::component::menu::PopupMenu {
     let Some(app) = weak.upgrade() else { return menu };
     let a = app.read(cx);
     let Some(video) = a.player.current().map(|e| e.track.video_id.clone()) else { return menu };

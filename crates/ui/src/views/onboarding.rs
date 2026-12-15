@@ -1,4 +1,4 @@
-//! First-run guide: a card over the window that walks through what Sonora
+//! First-run guide: a card over the window that walks through what Anora
 //! needs (the browser extension, pairing, Last.fm) and what it does on its
 //! own. Every button calls the same action as its twin in Settings, and each
 //! step shows the live state, so a finished step says so. Shown until it is
@@ -10,14 +10,14 @@ use gpui_kit::*;
 
 use state::ui::Route;
 
-use crate::app::Sonora;
+use crate::app::Anora;
 use crate::theme::{TypeExt as _, ty};
 use super::widgets::*;
 
 const STEPS: usize = 6;
 const LASTFM_CREATE: &str = "https://www.last.fm/api/account/create";
 
-impl Sonora {
+impl Anora {
     pub fn open_onboarding(&mut self, cx: &mut Context<Self>) {
         self.onboarding = Some(0);
         cx.notify();
@@ -135,10 +135,10 @@ impl Sonora {
     fn onboarding_welcome(&mut self) -> (String, Vec<AnyElement>) {
         let logo = img(crate::assets::logo()).size(px(64.0)).into_any_element();
         (
-            "Welcome to Sonora".into(),
+            "Welcome to Anora".into(),
             vec![
                 logo,
-                self.para("Sonora plays YouTube Music, your Spotify playlists and your own files, with lyrics that keep time word by word."),
+                self.para("Anora plays YouTube Music, your Spotify playlists and your own files, with lyrics that keep time word by word."),
                 self.para("A few minutes of setup gets you signed in with the accounts your browser already uses, and scrobbling to Last.fm if you want it. You can change all of it later in Settings."),
             ],
         )
@@ -147,16 +147,16 @@ impl Sonora {
     fn onboarding_extension(&mut self, cx: &mut Context<Self>) -> (String, Vec<AnyElement>) {
         let paired = auth::bridge::paired();
         let mut body = vec![self.para(
-            "Sonora signs in through a small browser extension that hands it your browser's YouTube Music and Spotify sessions. No passwords, keys or client IDs.",
+            "Anora signs in through a small browser extension that hands it your browser's YouTube Music and Spotify sessions. No passwords, keys or client IDs.",
         )];
         if paired {
             body.push(self.done_line("The extension is installed and paired"));
         }
         body.extend([
-            self.step_line(1, "Click Show Folder. Sonora puts the extension in a folder and opens it."),
+            self.step_line(1, "Click Show Folder. Anora puts the extension in a folder and opens it."),
             self.step_line(2, "Chrome, Edge or Brave: open chrome://extensions (edge://extensions, brave://extensions), turn on Developer mode, click Load unpacked and pick that folder."),
             self.step_line(3, "Firefox: open about:debugging, choose This Firefox, click Load Temporary Add-on and pick manifest.json in that folder."),
-            self.step_line(4, "Pin the Sonora extension to the toolbar so it's easy to reach."),
+            self.step_line(4, "Pin the Anora extension to the toolbar so it's easy to reach."),
         ]);
         let folder = pill_button(
             "onb-folder",
@@ -181,16 +181,16 @@ impl Sonora {
         let code = self.bridge.as_ref().and_then(|b| b.pairing_code());
         if self.bridge.is_none() {
             body.push(self.para(format!(
-                "Sonora can't talk to the extension: it couldn't listen on 127.0.0.1:{}. Is another copy of Sonora open? Close it and start Sonora again.",
+                "Anora can't talk to the extension: it couldn't listen on 127.0.0.1:{}. Is another copy of Anora open? Close it and start Anora again.",
                 auth::bridge::PORT
             )));
         } else if let Some(browser) = request {
-            body.push(self.para(format!("{browser} wants to pair with Sonora. Allow it to sign in with that browser's sessions.")));
+            body.push(self.para(format!("{browser} wants to pair with Anora. Allow it to sign in with that browser's sessions.")));
             let allow = pill_button("onb-allow", None, "Allow", true, self, |a, _, cx| a.allow_pairing(cx), cx);
             let refuse = pill_button("onb-refuse", None, "Don't Allow", false, self, |a, _, cx| a.refuse_pairing(cx), cx);
             body.push(self.buttons(vec![allow, refuse]));
         } else if let Some(code) = code {
-            body.push(self.step_line(1, "Click the Sonora extension in your browser's toolbar."));
+            body.push(self.step_line(1, "Click the Anora extension in your browser's toolbar."));
             body.push(self.step_line(2, format!("Enter {code}. The code works for five minutes.")));
             let copy = code.clone();
             let copy_btn = pill_button("onb-copy", Some("copy"), "Copy Code", true, self, move |a, _, cx| a.copy_pairing_code(copy.clone(), cx), cx);
@@ -200,8 +200,8 @@ impl Sonora {
             body.push(self.done_line("Paired with your browser"));
         } else {
             body.push(self.step_line(1, "In that browser, sign in to music.youtube.com, and to open.spotify.com if you want your Spotify playlists."));
-            body.push(self.step_line(2, "Click Pair Extension, then click the Sonora extension in the toolbar and enter the code it shows here."));
-            body.push(self.para("Opening the extension while Sonora runs also works: it asks to pair, and you allow it here."));
+            body.push(self.step_line(2, "Click Pair Extension, then click the Anora extension in the toolbar and enter the code it shows here."));
+            body.push(self.para("Opening the extension while Anora runs also works: it asks to pair, and you allow it here."));
             let pair = pill_button("onb-pair", Some("link"), "Pair Extension", true, self, |a, _, cx| a.begin_pairing(cx), cx);
             body.push(self.buttons(vec![pair]));
         }
@@ -213,21 +213,21 @@ impl Sonora {
         if let Some(name) = self.accounts.spotify_name.clone() {
             body.push(self.done_line(format!("Spotify playlists from {name}")));
         }
-        ("Pair it with Sonora".into(), body)
+        ("Pair it with Anora".into(), body)
     }
 
     fn onboarding_lastfm(&mut self, cx: &mut Context<Self>) -> (String, Vec<AnyElement>) {
-        let mut body = vec![self.para("Optional. Sonora scrobbles each song you play past halfway (or four minutes) to your Last.fm profile, and shows it as now playing there.")];
+        let mut body = vec![self.para("Optional. Anora scrobbles each song you play past halfway (or four minutes) to your Last.fm profile, and shows it as now playing there.")];
         if let Some(user) = self.accounts.lastfm_user.clone() {
             body.push(self.done_line(format!("Scrobbling to Last.fm as {user}")));
         } else if crate::services::lastfm_client().is_some() {
             body.push(self.step_line(1, "Click Connect. Last.fm opens in your browser."));
-            body.push(self.step_line(2, "Click Yes, allow access there, then come back. Sonora connects on its own."));
+            body.push(self.step_line(2, "Click Yes, allow access there, then come back. Anora connects on its own."));
             let connect = pill_button("onb-lfm", Some("log-in"), "Connect", true, self, |a, _, cx| a.connect_lastfm(cx), cx);
             body.push(self.buttons(vec![connect]));
         } else {
             body.push(self.step_line(1, "Last.fm needs a free API account. Click Create API Account and sign in to Last.fm."));
-            body.push(self.step_line(2, "Give it any name (\"Sonora\" is fine) and leave the callback URL empty."));
+            body.push(self.step_line(2, "Give it any name (\"Anora\" is fine) and leave the callback URL empty."));
             body.push(self.step_line(3, "Paste the API key and the shared secret below, then click Save and Connect. They're kept in the system keychain."));
             let p = self.palette;
             for (key, label) in [("lastfm_key", "API key"), ("lastfm_secret", "Shared secret")] {
@@ -277,7 +277,7 @@ impl Sonora {
         (
             "Good to know".into(),
             vec![
-                item("mic-vocal", "Lyrics", "Sonora tries 15 lyrics sources in turn and keeps time word by word. Open the full-screen player to see them; reorder the sources in Settings › Appearance."),
+                item("mic-vocal", "Lyrics", "Anora tries 15 lyrics sources in turn and keeps time word by word. Open the full-screen player to see them; reorder the sources in Settings › Appearance."),
                 item("gamepad-2", "Discord", "With the Discord app open, your status shows what you're listening to. Choose how it reads in Settings › Discord."),
                 item("hard-drive", "Your own files", "Add music folders in Settings › Library; they appear under On This Computer. Downloads go to your Music folder."),
                 item("audio-lines", "Sound", "Crossfade, automix, an equalizer and loudness levelling are in Settings › Playback and Equalizer."),

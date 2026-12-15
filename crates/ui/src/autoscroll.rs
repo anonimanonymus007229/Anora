@@ -8,7 +8,7 @@ use std::time::{Duration, Instant};
 
 use gpui_kit::*;
 
-use crate::app::Sonora;
+use crate::app::Anora;
 
 pub struct AutoScroll {
     origin: Point<Pixels>,
@@ -22,7 +22,7 @@ pub struct AutoScroll {
 const DEAD_ZONE: f32 = 12.0;
 
 thread_local! {
-    /// Set while Sonora feeds its own scroll events, so they aren't taken for
+    /// Set while Anora feeds its own scroll events, so they aren't taken for
     /// the wheel (which would end the scrolling).
     static FEEDING: Cell<bool> = const { Cell::new(false) };
 }
@@ -34,7 +34,7 @@ fn speed(distance: f32) -> f32 {
     (d * 4.0 + d * d * 0.02) * distance.signum()
 }
 
-impl Sonora {
+impl Anora {
     pub fn autoscrolling(&self) -> bool {
         self.autoscroll.is_some()
     }

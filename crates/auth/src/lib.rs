@@ -7,14 +7,14 @@
 //!   account's browser cookies, signed per request with SAPISIDHASH.
 //! - **Spotify**: Authorization Code with PKCE through the system browser and
 //!   a loopback redirect on 127.0.0.1.
-//! - **Browser extension** (`bridge`): the Sonora extension hands the
+//! - **Browser extension** (`bridge`): the Anora extension hands the
 //!   browser's own YouTube and Spotify sessions to the app over 127.0.0.1, so
 //!   neither needs a developer client ID. Paired once with a code.
 //! - **Guest**: no account; everything anonymous still works.
 //!
 //! Tokens go to the OS credential store (`storage::Secrets`), never to disk.
 //! OAuth client ids are the app's own, supplied at build or run time
-//! (`SONORA_GOOGLE_CLIENT_ID` / `_SECRET`, `SONORA_SPOTIFY_CLIENT_ID`), as
+//! (`ANORA_GOOGLE_CLIENT_ID` / `_SECRET`, `ANORA_SPOTIFY_CLIENT_ID`), as
 //! the web build took its own configuration from the environment.
 
 pub mod bridge;

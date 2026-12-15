@@ -286,10 +286,10 @@ pub mod ty {
 
 /// The bundled DM Sans instances. The web lets the browser pick DM Sans'
 /// optical size from the font size; two frozen cuts stand in for that.
-pub const FONT_TEXT: &str = "Sonora DM Sans";
-pub const FONT_DISPLAY: &str = "Sonora DM Sans Display";
+pub const FONT_TEXT: &str = "Anora DM Sans";
+pub const FONT_DISPLAY: &str = "Anora DM Sans Display";
 /// The lyric face (web: `LYRIC_FONT`).
-pub const FONT_LYRICS: &str = "Sonora SF Pro Display";
+pub const FONT_LYRICS: &str = "Anora SF Pro Display";
 
 pub trait TypeExt: Styled + Sized {
     fn ty(self, t: Type) -> Self {

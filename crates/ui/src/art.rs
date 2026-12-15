@@ -36,7 +36,7 @@ enum Slot {
 }
 
 /// Decoded artwork, kept within a byte budget: the images used longest ago
-/// go first (and leave the GPU's atlas with them, see `Sonora::artwork`).
+/// go first (and leave the GPU's atlas with them, see `Anora::artwork`).
 #[derive(Default)]
 pub struct ArtCache {
     slots: HashMap<String, (Slot, std::time::Instant)>,

@@ -44,7 +44,7 @@ pub enum Scope {
 }
 
 impl Scope {
-    pub fn label(&self, app: &Sonora) -> String {
+    pub fn label(&self, app: &Anora) -> String {
         match self {
             Scope::All => "Top Results".into(),
             Scope::Songs => "Songs".into(),
@@ -136,7 +136,7 @@ pub struct Accounts {
     pub retries: u32,
 }
 
-pub struct Sonora {
+pub struct Anora {
     pub focus: FocusHandle,
     pub settings: Settings,
     store: SettingsStore,
@@ -217,7 +217,7 @@ pub struct Sonora {
     pub window_ref: crate::tray::WindowRef,
     /// Media keys, the system media card and the taskbar preview's buttons.
     pub media_controls: crate::media_controls::MediaControls,
-    /// Exit Sonora was chosen: the window really closes.
+    /// Exit Anora was chosen: the window really closes.
     pub quitting: bool,
     /// The version "Later" was chosen for, not offered again this run.
     pub update_dismissed: Option<String>,
@@ -288,19 +288,19 @@ pub fn page_key(route: &Route, scope: &Scope) -> String {
     }
 }
 
-impl Sonora {
+impl Anora {
     pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
         // Context menus and popovers a size up from gpui-component's default.
         window.set_deferred_rem_scale(1.15);
         let dir = storage::data_dir();
         let store = SettingsStore::new(&dir);
         let mut settings = store.load();
-        // SONORA_DEV_CLOSE_TO_TRAY=1: the tray behaviour on for a test run (not saved).
-        if std::env::var_os("SONORA_DEV_CLOSE_TO_TRAY").is_some() {
+        // ANORA_DEV_CLOSE_TO_TRAY=1: the tray behaviour on for a test run (not saved).
+        if std::env::var_os("ANORA_DEV_CLOSE_TO_TRAY").is_some() {
             settings.desktop.close_to_tray = true;
         }
-        // SONORA_DEV_ZOOM=1.5: a zoom for screenshots, not saved.
-        let dev_zoom = std::env::var("SONORA_DEV_ZOOM").ok().and_then(|z| z.parse::<f32>().ok());
+        // ANORA_DEV_ZOOM=1.5: a zoom for screenshots, not saved.
+        let dev_zoom = std::env::var("ANORA_DEV_ZOOM").ok().and_then(|z| z.parse::<f32>().ok());
         window.set_zoom(dev_zoom.unwrap_or(settings.appearance.zoom()));
         let db = Arc::new(Database::open(&dir.join("library.db")).unwrap_or_else(|e| {
             log::error!("library database: {e:#}; using a temporary one");
@@ -339,7 +339,7 @@ impl Sonora {
             if key == "list_search" || key == "settings_search" {
                 // The list filters as you type.
                 let list = key == "list_search";
-                subs.push(cx.subscribe_in(&input, window, move |this: &mut Sonora, input, ev: &InputEvent, window, cx| {
+                subs.push(cx.subscribe_in(&input, window, move |this: &mut Anora, input, ev: &InputEvent, window, cx| {
                     match ev {
                         InputEvent::Change => cx.notify(),
                         // A click elsewhere folds an empty list search away; one
@@ -461,19 +461,19 @@ impl Sonora {
         };
         theme::apply(&app.palette, Some(window), cx);
         app.apply_engine_settings();
-        if !app.settings.onboarded && std::env::var_os("SONORA_SHOWCASE_NAME").is_none() {
+        if !app.settings.onboarded && std::env::var_os("ANORA_SHOWCASE_NAME").is_none() {
             app.onboarding = Some(0);
         }
-        // Development aid: `SONORA_DEV_ONBOARDING=<step>` opens the guide at that step.
-        if let Some(step) = std::env::var("SONORA_DEV_ONBOARDING").ok().and_then(|v| v.parse().ok()) {
+        // Development aid: `ANORA_DEV_ONBOARDING=<step>` opens the guide at that step.
+        if let Some(step) = std::env::var("ANORA_DEV_ONBOARDING").ok().and_then(|v| v.parse().ok()) {
             app.onboarding = Some(step);
         }
         app.restore_session();
         app.start_bridge();
         app.connect_accounts(cx);
-        // `SONORA_DEV_ROUTE=spotify:<playlist id>` opens that Spotify playlist.
+        // `ANORA_DEV_ROUTE=spotify:<playlist id>` opens that Spotify playlist.
         // Then, every 2 s, scrolls the page down by a screen, to watch long lists.
-        if let Some(id) = std::env::var("SONORA_DEV_ROUTE").ok().and_then(|r| r.strip_prefix("spotify:").map(String::from)) {
+        if let Some(id) = std::env::var("ANORA_DEV_ROUTE").ok().and_then(|r| r.strip_prefix("spotify:").map(String::from)) {
             cx.spawn(async move |this, cx| {
                 cx.background_executor().timer(std::time::Duration::from_secs(3)).await;
                 let _ = this.update(cx, |this, cx| this.navigate(Route::SpotifyPlaylist { id }, cx));
@@ -491,19 +491,19 @@ impl Sonora {
             })
             .detach();
         }
-        // `SONORA_DEV_ROUTE=local` opens Local music; with
-        // `SONORA_DEV_LIST_SEARCH=<words>` its search opens a second later and
+        // `ANORA_DEV_ROUTE=local` opens Local music; with
+        // `ANORA_DEV_LIST_SEARCH=<words>` its search opens a second later and
         // the words are typed a second after that (for screenshots).
-        if std::env::var("SONORA_DEV_ROUTE").as_deref() == Ok("library-settings") {
+        if std::env::var("ANORA_DEV_ROUTE").as_deref() == Ok("library-settings") {
             cx.spawn(async move |this, cx| {
                 cx.background_executor().timer(std::time::Duration::from_secs(3)).await;
                 let _ = this.update(cx, |this, cx| this.navigate(Route::SettingsPage { section: SettingsSection::Library }, cx));
             })
             .detach();
         }
-        // `SONORA_DEV_ROUTE=settings-search` + `SONORA_DEV_SETTINGS_SEARCH=<words>`.
-        if std::env::var("SONORA_DEV_ROUTE").as_deref() == Ok("settings-search") {
-            let words = std::env::var("SONORA_DEV_SETTINGS_SEARCH").unwrap_or_default();
+        // `ANORA_DEV_ROUTE=settings-search` + `ANORA_DEV_SETTINGS_SEARCH=<words>`.
+        if std::env::var("ANORA_DEV_ROUTE").as_deref() == Ok("settings-search") {
+            let words = std::env::var("ANORA_DEV_SETTINGS_SEARCH").unwrap_or_default();
             cx.spawn_in(window, async move |this, cx| {
                 cx.background_executor().timer(std::time::Duration::from_secs(3)).await;
                 let _ = this.update_in(cx, |this, window, cx| {
@@ -516,8 +516,8 @@ impl Sonora {
             })
             .detach();
         }
-        if std::env::var("SONORA_DEV_ROUTE").as_deref() == Ok("local") {
-            let words = std::env::var("SONORA_DEV_LIST_SEARCH").ok();
+        if std::env::var("ANORA_DEV_ROUTE").as_deref() == Ok("local") {
+            let words = std::env::var("ANORA_DEV_LIST_SEARCH").ok();
             cx.spawn_in(window, async move |this, cx| {
                 cx.background_executor().timer(std::time::Duration::from_secs(3)).await;
                 let _ = this.update(cx, |this, cx| this.navigate(Route::Library { section: LibrarySection::Local }, cx));
@@ -534,12 +534,12 @@ impl Sonora {
             })
             .detach();
         }
-        // Development aid: `SONORA_DEV_PLAYER=1` opens the player and starts
+        // Development aid: `ANORA_DEV_PLAYER=1` opens the player and starts
         // the restored track, to watch its motion without clicking;
-        // `SONORA_DEV_PLAYER=pill` only starts it; `SONORA_DEV_PLAYER=silent`
+        // `ANORA_DEV_PLAYER=pill` only starts it; `ANORA_DEV_PLAYER=silent`
         // opens the player and plays the track muted from its middle (for
         // screenshots).
-        if let Some(dev) = std::env::var_os("SONORA_DEV_PLAYER") {
+        if let Some(dev) = std::env::var_os("ANORA_DEV_PLAYER") {
             let full = dev != "pill";
             let silent = dev == "silent";
             cx.spawn(async move |this, cx| {
@@ -603,8 +603,8 @@ impl Sonora {
     pub fn apply_engine_settings(&self) {
         let Some(engine) = &self.engine else { return };
         let p = &self.settings.playback;
-        // `SONORA_DEV_PLAYER=silent` keeps the engine muted, without saving it.
-        let muted = std::env::var_os("SONORA_DEV_PLAYER").is_some_and(|v| v == "silent");
+        // `ANORA_DEV_PLAYER=silent` keeps the engine muted, without saving it.
+        let muted = std::env::var_os("ANORA_DEV_PLAYER").is_some_and(|v| v == "silent");
         engine.set_volume(if muted { 0.0 } else { p.output_gain() });
         engine.set_dsp(audio::Dsp { speed: p.speed, keep_pitch: p.keep_pitch, skip_silence: p.skip_silence, normalize: p.normalize });
         engine.set_transition(if p.automix {
@@ -763,8 +763,8 @@ impl Sonora {
 
     /// Looks for a newer release a little after start and every six hours.
     fn start_update_checks(&self, cx: &mut Context<Self>) {
-        // SONORA_DEV_UPDATE=1.2.3: shows the offer for screenshots (it can't install).
-        if let Ok(v) = std::env::var("SONORA_DEV_UPDATE") {
+        // ANORA_DEV_UPDATE=1.2.3: shows the offer for screenshots (it can't install).
+        if let Ok(v) = std::env::var("ANORA_DEV_UPDATE") {
             self.offer_update_later(v, cx);
             return;
         }
@@ -806,7 +806,7 @@ impl Sonora {
                     installer_name: String::new(),
                     size: 0,
                     sha256: None,
-                    page_url: "https://github.com/skidium/Sonora/releases".into(),
+                    page_url: "https://github.com/skidium/Anora/releases".into(),
                 };
                 this.update = Some(UpdateOffer { release, state: UpdateState::Offered });
                 cx.notify();
@@ -815,7 +815,7 @@ impl Sonora {
         .detach();
     }
 
-    /// "Later": hidden until Sonora starts again.
+    /// "Later": hidden until Anora starts again.
     pub fn dismiss_update(&mut self, cx: &mut Context<Self>) {
         if let Some(u) = self.update.take() {
             self.update_dismissed = Some(u.release.version);
@@ -1464,7 +1464,7 @@ pub fn resolve_dark(pref: &ThemePreference, window: &Window) -> bool {
     }
 }
 
-impl Focusable for Sonora {
+impl Focusable for Anora {
     fn focus_handle(&self, _: &App) -> FocusHandle {
         self.focus.clone()
     }

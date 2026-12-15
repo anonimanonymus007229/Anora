@@ -25,11 +25,11 @@ use gpui_kit::*;
 
 use state::ui::{FullScreenPanel, Route, SidePanel};
 
-use crate::app::{Sonora, Knob, now_ms};
+use crate::app::{Anora, Knob, now_ms};
 use crate::theme::{TypeExt as _, size, ty};
 use widgets::*;
 
-impl Render for Sonora {
+impl Render for Anora {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         // Keys (Space, F11, Esc…) reach the app only while something in it has
         // focus: when the focused field goes away (a search folding, the
@@ -63,8 +63,8 @@ impl Render for Sonora {
         let sidebar_style = StyleRefinement::default().absolute().top_0().bottom_0().left_0().w(px(size::NAV_WIDTH));
 
         div()
-            .id("sonora")
-            .key_context("Sonora")
+            .id("anora")
+            .key_context("Anora")
             .track_focus(&self.focus)
             .size_full()
             .relative()
@@ -121,7 +121,7 @@ impl Render for Sonora {
     }
 }
 
-impl Sonora {
+impl Anora {
     /// One part of the window, drawn for its host view (see `hosts`).
     pub fn render_part(&mut self, part: hosts::Part, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let panel_open = self.side_panel.is_some() && self.full_screen.is_none();
@@ -434,7 +434,7 @@ impl Sonora {
                     .child(div().flex().flex_col().min_w_0().child(div().truncate().child(it.title.clone())).child(div().truncate().ty(ty::CALLOUT).text_color(p.secondary).child(it.subtitle.clone())))
                     .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
                         this.suggestions = None;
-                        this.play_item(&item, Sonora::source("Search", state::queue::SourceType::Search, None), cx);
+                        this.play_item(&item, Anora::source("Search", state::queue::SourceType::Search, None), cx);
                     }))
                     .into_any_element()
             })

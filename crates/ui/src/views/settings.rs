@@ -9,7 +9,7 @@ use state::ui::{Route, SettingsSection};
 use state::{ActivityKind, DownloadQuality, EqPreset, FullScreenTheme, LyricsSize, ThemePreference};
 
 use super::widgets::*;
-use crate::app::{Sonora, Knob};
+use crate::app::{Anora, Knob};
 use crate::theme::{TypeExt as _, size, ty};
 
 // Settings search: while a query is set, `row` keeps only the rows whose
@@ -30,7 +30,7 @@ fn fold(s: &str) -> String {
     providers::youtube::fold_title(s)
 }
 
-fn group(app: &Sonora, title: &str, rows: Vec<AnyElement>) -> AnyElement {
+fn group(app: &Anora, title: &str, rows: Vec<AnyElement>) -> AnyElement {
     if searching() {
         let kept = KEPT.with(|k| k.replace(0));
         if kept == 0 {
@@ -48,7 +48,7 @@ fn group(app: &Sonora, title: &str, rows: Vec<AnyElement>) -> AnyElement {
         .into_any_element()
 }
 
-fn row(app: &Sonora, title: &str, detail: &str, control: AnyElement) -> AnyElement {
+fn row(app: &Anora, title: &str, detail: &str, control: AnyElement) -> AnyElement {
     if searching() {
         let hit = QUERY.with(|q| {
             let q = q.borrow();
@@ -82,11 +82,11 @@ fn row(app: &Sonora, title: &str, detail: &str, control: AnyElement) -> AnyEleme
         .into_any_element()
 }
 
-fn text(app: &Sonora, s: impl Into<SharedString>) -> AnyElement {
+fn text(app: &Anora, s: impl Into<SharedString>) -> AnyElement {
     div().ty(ty::BODY).text_color(app.palette.secondary).child(s.into()).into_any_element()
 }
 
-impl Sonora {
+impl Anora {
     fn field(&self, key: &'static str, width: f32) -> AnyElement {
         match self.fields.get(key) {
             Some(f) => div().w(px(width)).child(Input::new(f).cleanable(true)).into_any_element(),
@@ -263,7 +263,7 @@ impl Sonora {
             ext_rows.push(row(
                 self,
                 &format!("{browser} wants to pair"),
-                "The Sonora extension is asking to sign Sonora in with that browser's sessions.",
+                "The Anora extension is asking to sign Anora in with that browser's sessions.",
                 div()
                     .flex()
                     .gap(px(8.0))
@@ -276,7 +276,7 @@ impl Sonora {
             (None, _) => ext_rows.push(row(
                 self,
                 "Browser extension unavailable",
-                &format!("Sonora couldn't listen on 127.0.0.1:{} ({}). Is another copy open?", auth::bridge::PORT, self.bridge_error.clone().unwrap_or_default()),
+                &format!("Anora couldn't listen on 127.0.0.1:{} ({}). Is another copy open?", auth::bridge::PORT, self.bridge_error.clone().unwrap_or_default()),
                 div().into_any_element(),
             )),
             (Some(_), Some(code)) => {
@@ -284,7 +284,7 @@ impl Sonora {
                 ext_rows.push(row(
                     self,
                     &format!("Enter {code} in the extension"),
-                    "Click the Sonora extension in your browser's toolbar and paste or type this code. It works for five minutes.",
+                    "Click the Anora extension in your browser's toolbar and paste or type this code. It works for five minutes.",
                     div()
                         .flex()
                         .gap(px(8.0))
@@ -296,7 +296,7 @@ impl Sonora {
             (Some(_), None) if auth::bridge::paired() => ext_rows.push(row(
                 self,
                 "Paired with your browser",
-                "Sonora signs in with your browser's YouTube Music and Spotify sessions, and follows when you sign in, out, or switch accounts there.",
+                "Anora signs in with your browser's YouTube Music and Spotify sessions, and follows when you sign in, out, or switch accounts there.",
                 div()
                     .flex()
                     .gap(px(8.0))
@@ -307,7 +307,7 @@ impl Sonora {
             (Some(_), None) => ext_rows.push(row(
                 self,
                 "Sign in with your browser",
-                "Install the Sonora extension and open it while Sonora runs: it asks to pair, and you allow it here. You're signed in to YouTube Music and Spotify with the accounts your browser uses. No client IDs or passwords.",
+                "Install the Anora extension and open it while Anora runs: it asks to pair, and you allow it here. You're signed in to YouTube Music and Spotify with the accounts your browser uses. No client IDs or passwords.",
                 pill_button("ext-pair", Some("link"), "Pair Extension", true, self, |a, _, cx| a.begin_pairing(cx), cx).into_any_element(),
             )),
         }
@@ -353,7 +353,7 @@ impl Sonora {
                 yt_rows.push(row(
                     self,
                     &format!("Enter {} at {}", code.user_code, code.verification_url),
-                    "Approve Sonora in your browser. This page updates when you're done.",
+                    "Approve Anora in your browser. This page updates when you're done.",
                     div()
                         .flex()
                         .gap(px(8.0))
@@ -820,7 +820,7 @@ impl Sonora {
             None if crate::services::lastfm_client().is_some() => row(
                 self,
                 "Last.fm",
-                "Approve Sonora on last.fm in your browser",
+                "Approve Anora on last.fm in your browser",
                 div()
                     .flex()
                     .gap(px(8.0))
@@ -859,7 +859,7 @@ impl Sonora {
             group(self, "Privacy", vec![row(
                 self,
                 "Private session",
-                "Stop scrobbling and hide your Discord status for now. Ends when you turn it off or restart Sonora; also in the player's … menu.",
+                "Stop scrobbling and hide your Discord status for now. Ends when you turn it off or restart Anora; also in the player's … menu.",
                 switch("private", self.private_session, self, |a, on, cx| a.set_private_session(on, cx), cx),
             )]),
             group(self, "Rules", vec![
@@ -908,7 +908,7 @@ impl Sonora {
         vec![group(self, "Listen Together", vec![row(
             self,
             "Not available in the desktop build",
-            "Listen Together needs a relay server, which Sonora doesn't have yet.",
+            "Listen Together needs a relay server, which Anora doesn't have yet.",
             div().into_any_element(),
         )])]
     }
@@ -923,7 +923,7 @@ impl Sonora {
             window_rows.push(row(
                 self,
                 "Start with Windows",
-                "Sonora opens when you sign in to Windows. Pair it with Start in the tray to have it wait in the notification area.",
+                "Anora opens when you sign in to Windows. Pair it with Start in the tray to have it wait in the notification area.",
                 switch("autostart", crate::autostart::enabled(), self, |a, on, cx| {
                     if !crate::autostart::set(on) {
                         a.toast("Couldn't change Start with Windows");
@@ -934,13 +934,13 @@ impl Sonora {
             window_rows.push(row(
                 self,
                 "Minimize to tray on close",
-                "Closing the window keeps Sonora playing in the notification area. Right-click its icon and choose Exit Sonora to quit.",
+                "Closing the window keeps Anora playing in the notification area. Right-click its icon and choose Exit Anora to quit.",
                 switch("close-to-tray", d.close_to_tray, self, |a, on, cx| a.update_settings(cx, |s| s.desktop.close_to_tray = on), cx),
             ));
             window_rows.push(row(
                 self,
                 "Start in the tray",
-                "Sonora opens hidden in the notification area. Needs Minimize to tray on close.",
+                "Anora opens hidden in the notification area. Needs Minimize to tray on close.",
                 switch("start-minimized", d.start_minimized, self, |a, on, cx| a.update_settings(cx, |s| s.desktop.start_minimized = on), cx),
             ));
         }

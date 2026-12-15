@@ -28,11 +28,11 @@ pub struct ClientConfig {
 }
 
 impl ClientConfig {
-    /// From `SONORA_GOOGLE_CLIENT_ID` / `SONORA_GOOGLE_CLIENT_SECRET`, at
+    /// From `ANORA_GOOGLE_CLIENT_ID` / `ANORA_GOOGLE_CLIENT_SECRET`, at
     /// run time or baked in at build time.
     pub fn from_env() -> Option<Self> {
-        let id = std::env::var("SONORA_GOOGLE_CLIENT_ID").ok().or(option_env!("SONORA_GOOGLE_CLIENT_ID").map(String::from))?;
-        let secret = std::env::var("SONORA_GOOGLE_CLIENT_SECRET").ok().or(option_env!("SONORA_GOOGLE_CLIENT_SECRET").map(String::from))?;
+        let id = std::env::var("ANORA_GOOGLE_CLIENT_ID").ok().or(option_env!("ANORA_GOOGLE_CLIENT_ID").map(String::from))?;
+        let secret = std::env::var("ANORA_GOOGLE_CLIENT_SECRET").ok().or(option_env!("ANORA_GOOGLE_CLIENT_SECRET").map(String::from))?;
         Some(Self { client_id: id, client_secret: secret })
     }
 }

@@ -32,8 +32,8 @@ impl Default for Pkce {
     }
 }
 
-const DONE_PAGE: &str = "<!doctype html><meta charset=utf-8><title>Sonora</title><body style=\"font:15px system-ui;background:#1f1f1f;color:#fff;display:grid;place-items:center;height:100vh;margin:0\"><div style=\"text-align:center\"><h2>You're signed in</h2><p>You can close this tab and return to Sonora.</p></div>";
-const FAIL_PAGE: &str = "<!doctype html><meta charset=utf-8><title>Sonora</title><body style=\"font:15px system-ui;background:#1f1f1f;color:#fff;display:grid;place-items:center;height:100vh;margin:0\"><div style=\"text-align:center\"><h2>Sign-in didn't finish</h2><p>Return to Sonora and try again.</p></div>";
+const DONE_PAGE: &str = "<!doctype html><meta charset=utf-8><title>Anora</title><body style=\"font:15px system-ui;background:#1f1f1f;color:#fff;display:grid;place-items:center;height:100vh;margin:0\"><div style=\"text-align:center\"><h2>You're signed in</h2><p>You can close this tab and return to Anora.</p></div>";
+const FAIL_PAGE: &str = "<!doctype html><meta charset=utf-8><title>Anora</title><body style=\"font:15px system-ui;background:#1f1f1f;color:#fff;display:grid;place-items:center;height:100vh;margin:0\"><div style=\"text-align:center\"><h2>Sign-in didn't finish</h2><p>Return to Anora and try again.</p></div>";
 
 /// Listens on `127.0.0.1:port` for the provider's redirect to `/callback`
 /// and returns the `code`, after checking `state`. Gives up after `timeout`.

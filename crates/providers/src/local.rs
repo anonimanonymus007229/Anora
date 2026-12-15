@@ -31,7 +31,7 @@ pub struct ScannedFile {
     pub channels: Option<u32>,
     pub artwork: Option<String>,
     pub modified: i64,
-    /// The `SONORA_SOURCE` comment our own downloads carry (`BITCHORD_SOURCE`
+    /// The `ANORA_SOURCE` comment our own downloads carry (`BITCHORD_SOURCE`
     /// before the rename): the videoId.
     pub source_id: Option<String>,
 }
@@ -77,7 +77,7 @@ pub fn read_file(path: &Path, artwork_dir: &Path) -> Option<ScannedFile> {
     let album = get(&|t| t.album().map(|s| s.to_string()));
     let album_artist = get(&|t| t.get_string(ItemKey::AlbumArtist).map(String::from));
     let genre = get(&|t| t.genre().map(|s| s.to_string()));
-    let source_id = get(&|t| t.comment().map(|s| s.to_string())).and_then(|c| c.strip_prefix("SONORA_SOURCE=").or_else(|| c.strip_prefix("BITCHORD_SOURCE=")).map(String::from));
+    let source_id = get(&|t| t.comment().map(|s| s.to_string())).and_then(|c| c.strip_prefix("ANORA_SOURCE=").or_else(|| c.strip_prefix("SONORA_SOURCE=")).or_else(|| c.strip_prefix("BITCHORD_SOURCE=")).map(String::from));
 
     let artwork = tag.and_then(|t| t.pictures().first()).and_then(|pic| {
         let digest = format!("{:x}", md5::compute(pic.data()));

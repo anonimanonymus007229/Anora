@@ -1,6 +1,6 @@
 //! The notification-area (tray) icon and its menu, and hiding the window to
 //! it: with "Minimize to tray on close" on, closing the window hides it and
-//! Sonora keeps playing; Exit Sonora in the menu quits.
+//! Anora keeps playing; Exit Anora in the menu quits.
 
 /// The window's native handle, for hiding and showing it.
 #[derive(Clone, Copy, Debug, Default)]
@@ -45,19 +45,19 @@ impl WindowRef {
 
 }
 
-/// One Sonora at a time: a second launch shows the running one's window (it
+/// One Anora at a time: a second launch shows the running one's window (it
 /// may be hidden in the tray) and returns false so the newcomer exits.
-/// SONORA_MULTI_INSTANCE=1 skips this (test copies beside a running Sonora).
+/// ANORA_MULTI_INSTANCE=1 skips this (test copies beside a running Anora).
 pub fn claim_single_instance() -> bool {
     #[cfg(windows)]
     {
-        if std::env::var_os("SONORA_MULTI_INSTANCE").is_some() {
+        if std::env::var_os("ANORA_MULTI_INSTANCE").is_some() {
             return true;
         }
-        let name: Vec<u16> = "Local\\app.sonora.desktop.single-instance".encode_utf16().chain([0]).collect();
+        let name: Vec<u16> = "Local\\app.anora.desktop.single-instance".encode_utf16().chain([0]).collect();
         let mutex = unsafe { win::CreateMutexW(std::ptr::null(), 0, name.as_ptr()) };
         if mutex != 0 && unsafe { win::GetLastError() } == win::ERROR_ALREADY_EXISTS {
-            let title: Vec<u16> = "Sonora".encode_utf16().chain([0]).collect();
+            let title: Vec<u16> = "Anora".encode_utf16().chain([0]).collect();
             let hwnd = unsafe { win::FindWindowW(std::ptr::null(), title.as_ptr()) };
             WindowRef(hwnd).show();
             return false;
@@ -134,7 +134,7 @@ mod imp {
     }
 
     fn icon() -> Option<Icon> {
-        let img = image::load_from_memory(include_bytes!("../assets/sonora-256.png")).ok()?.resize(32, 32, image::imageops::FilterType::Lanczos3).to_rgba8();
+        let img = image::load_from_memory(include_bytes!("../assets/anora-256.png")).ok()?.resize(32, 32, image::imageops::FilterType::Lanczos3).to_rgba8();
         let (w, h) = img.dimensions();
         Icon::from_rgba(img.into_raw(), w, h).ok()
     }
@@ -161,10 +161,10 @@ mod imp {
                 &close,
                 &MenuItem::with_id("settings", "Settings…", true, None),
                 &PredefinedMenuItem::separator(),
-                &MenuItem::with_id("show", "Show Sonora", true, None),
-                &MenuItem::with_id("exit", "Exit Sonora", true, None),
+                &MenuItem::with_id("show", "Show Anora", true, None),
+                &MenuItem::with_id("exit", "Exit Anora", true, None),
             ])?;
-            let mut builder = TrayIconBuilder::new().with_menu(Box::new(menu)).with_menu_on_left_click(false).with_tooltip("Sonora");
+            let mut builder = TrayIconBuilder::new().with_menu(Box::new(menu)).with_menu_on_left_click(false).with_tooltip("Anora");
             if let Some(i) = icon() {
                 builder = builder.with_icon(i);
             }
@@ -189,14 +189,14 @@ mod imp {
             self.discord.set_checked(state.discord);
             self.close.set_checked(state.close_to_tray);
             let tip = match &state.now_playing {
-                Some(n) => format!("Sonora\n{n}"),
-                None => "Sonora".into(),
+                Some(n) => format!("Anora\n{n}"),
+                None => "Anora".into(),
             };
             let _ = self.icon.set_tooltip(Some(tip.chars().take(120).collect::<String>()));
             self.shown = state.clone();
         }
 
-        /// Clicks since the last call: a left click on the icon shows Sonora.
+        /// Clicks since the last call: a left click on the icon shows Anora.
         pub fn actions(&self) -> Vec<TrayAction> {
             let mut out = Vec::new();
             while let Ok(ev) = TrayIconEvent::receiver().try_recv() {

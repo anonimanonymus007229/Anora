@@ -1,4 +1,4 @@
-//! The Lucide icons Sonora draws (the web build uses the same set), plus
+//! The Lucide icons Anora draws (the web build uses the same set), plus
 //! the defaults gpui-component's own controls need.
 
 use std::borrow::Cow;
@@ -61,9 +61,9 @@ pub fn icon(name: &str) -> SharedString {
     format!("icons/{name}.svg").into()
 }
 
-/// Sonora's logo (256 px), for the sidebar.
+/// Anora's logo (256 px), for the sidebar.
 pub fn logo() -> std::sync::Arc<gpui_kit::Image> {
     static LOGO: std::sync::LazyLock<std::sync::Arc<gpui_kit::Image>> =
-        std::sync::LazyLock::new(|| std::sync::Arc::new(gpui_kit::Image::from_bytes(gpui_kit::ImageFormat::Png, include_bytes!("../assets/sonora-256.png").to_vec())));
+        std::sync::LazyLock::new(|| std::sync::Arc::new(gpui_kit::Image::from_bytes(gpui_kit::ImageFormat::Png, include_bytes!("../assets/anora-256.png").to_vec())));
     LOGO.clone()
 }

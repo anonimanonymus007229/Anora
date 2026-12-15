@@ -18,7 +18,7 @@ use state::sleep::SleepTick;
 use state::{BackPlan, NextPlan, PlayerStatus};
 use storage::Database;
 
-use crate::app::{Sonora, LyricsState, now_ms};
+use crate::app::{Anora, LyricsState, now_ms};
 
 /// What playing one track needs, worked out off the UI thread.
 struct Resolved {
@@ -66,7 +66,7 @@ fn resolve_module(entry: ModuleEntry, mt: &ModuleTrack) -> Result<Resolved> {
             bail!(err);
         }
         if s.encrypted {
-            bail!("This module's stream is encrypted, which Sonora can't play");
+            bail!("This module's stream is encrypted, which Anora can't play");
         }
         let media = match s.transport {
             Transport::File => Media::Http { url: s.url.clone(), length: None },
@@ -125,7 +125,7 @@ fn resolve_youtube(yt: &YouTube, db: &Database, modules: &[ModuleEntry], track: 
                     return Ok(r);
                 }
                 None => bail!(
-                    "YouTube age-restricts this song and only plays it in its own web player, which Sonora can't use{}",
+                    "YouTube age-restricts this song and only plays it in its own web player, which Anora can't use{}",
                     if modules.is_empty() { "" } else { ", and none of your modules has it" }
                 ),
             }
@@ -153,7 +153,7 @@ fn resolve_youtube(yt: &YouTube, db: &Database, modules: &[ModuleEntry], track: 
 
 /// The song from one of the user's modules, for a track YouTube age-gates
 /// (it serves those only to its own signed-in web player, with an anti-bot
-/// token Sonora can't make). Same title, artist and length within 2 s.
+/// token Anora can't make). Same title, artist and length within 2 s.
 fn module_stand_in(modules: &[ModuleEntry], track: &Track) -> Option<(ModuleEntry, ModuleTrack)> {
     let title = providers::youtube::song_title_key(&track.title);
     let artist = track.artists.first().map(|a| providers::youtube::fold_title(&a.name)).unwrap_or_default();
@@ -200,7 +200,7 @@ fn song_for_video(yt: &YouTube, db: &Database, track: &Track) -> Option<Track> {
     }
 }
 
-impl Sonora {
+impl Anora {
     /// Puts the song in a music video's place in the queue; if it is playing,
     /// the cover, lyrics, history, scrobble and Discord status follow.
     fn swap_in_song(&mut self, entry_id: &str, song: Track, cx: &mut Context<Self>) {
@@ -980,8 +980,8 @@ impl Sonora {
             item.duration_sec,
             item.started_at
         );
-        // `SONORA_SCROBBLE_DRY=1`: log what would be sent, send nothing (for testing).
-        if std::env::var_os("SONORA_SCROBBLE_DRY").is_some() {
+        // `ANORA_SCROBBLE_DRY=1`: log what would be sent, send nothing (for testing).
+        if std::env::var_os("ANORA_SCROBBLE_DRY").is_some() {
             return;
         }
         let lastfm = (s.lastfm_enabled).then(crate::services::lastfm_client).flatten();
@@ -1059,7 +1059,7 @@ impl Sonora {
         self.sync_presence_worker();
         self.presence_sent = None;
         self.toast(if on {
-            "Private session: nothing goes to Last.fm or Discord until you turn it off or restart Sonora"
+            "Private session: nothing goes to Last.fm or Discord until you turn it off or restart Anora"
         } else {
             "Private session ended"
         });

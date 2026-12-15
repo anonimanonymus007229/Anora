@@ -29,7 +29,7 @@ use state::ui::{FullScreenPanel, Route};
 use super::transport;
 use super::widgets::*;
 use super::{clock, remaining};
-use crate::app::{Sonora, Knob};
+use crate::app::{Anora, Knob};
 use crate::assets::icon;
 use crate::motion::{SPRING_CLOSE, SPRING_HERO, bezier, sampled};
 use crate::theme::{TypeExt as _, ty};
@@ -134,7 +134,7 @@ fn lerp_bounds(a: Bounds<Pixels>, b: Bounds<Pixels>, t: f32) -> Bounds<Pixels> {
     }
 }
 
-impl Sonora {
+impl Anora {
     /// Starts the close; the player leaves the tree once the pill has taken it back.
     pub fn close_full_screen(&mut self, cx: &mut Context<Self>) {
         if self.full_screen.is_none() || self.fs.closing.is_some() {
@@ -468,7 +468,7 @@ impl Sonora {
         let has_next = self.player.index + 1 < self.player.queue.len() as isize || self.player.repeat != RepeatMode::Off || self.player.autoplay;
         let shuffle = self.player.shuffle;
         let repeat = self.player.repeat;
-        let button = |id: &'static str, side: f32, glyph: AnyElement, enabled: bool, on: fn(&mut Sonora, &mut Context<Sonora>), cx: &mut Context<Sonora>| {
+        let button = |id: &'static str, side: f32, glyph: AnyElement, enabled: bool, on: fn(&mut Anora, &mut Context<Anora>), cx: &mut Context<Anora>| {
             div()
                 .id(id)
                 .size(px(side))
