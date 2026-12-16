@@ -87,7 +87,7 @@ fn text(app: &Anora, s: impl Into<SharedString>) -> AnyElement {
 }
 
 impl Anora {
-    fn field(&self, key: &'static str, width: f32) -> AnyElement {
+    pub(crate) fn field(&self, key: &'static str, width: f32) -> AnyElement {
         match self.fields.get(key) {
             Some(f) => div().w(px(width)).child(Input::new(f).cleanable(true)).into_any_element(),
             None => div().into_any_element(),
@@ -140,7 +140,7 @@ impl Anora {
                         SettingsSection::Appearance => "sun",
                         SettingsSection::Library => "hard-drive",
                         SettingsSection::Downloads => "download",
-                        SettingsSection::Modules => "plug",
+                        SettingsSection::Extensions => "plug",
                         SettingsSection::Scrobbling => "audio-lines",
                         SettingsSection::Discord => "gamepad-2",
                         SettingsSection::ListenTogether => "headphones",
@@ -246,7 +246,7 @@ impl Anora {
             SettingsSection::Appearance => self.settings_appearance(cx),
             SettingsSection::Library => self.settings_library(cx),
             SettingsSection::Downloads => self.settings_downloads(cx),
-            SettingsSection::Modules => self.settings_modules(cx),
+            SettingsSection::Extensions => self.settings_extensions(cx),
             SettingsSection::Scrobbling => self.settings_scrobbling(cx),
             SettingsSection::Discord => self.settings_discord(cx),
             SettingsSection::ListenTogether => self.settings_listen_together(cx),
@@ -791,47 +791,108 @@ impl Anora {
         ])]
     }
 
-    fn settings_modules(&mut self, cx: &mut Context<Self>) -> Vec<AnyElement> {
+    fn settings_extensions(&mut self, cx: &mut Context<Self>) -> Vec<AnyElement> {
         let p = self.palette;
         let mut rows: Vec<AnyElement> = Vec::new();
-        for (i, m) in self.modules.clone().into_iter().enumerate() {
-            let manifest = self.manifests.get(&m.url).cloned();
-            let name = manifest.as_ref().map(|mf| format!("{} {}", mf.display_name(), mf.version)).unwrap_or_else(|| "Connecting…".into());
-            let detail = manifest.as_ref().map(|mf| mf.description.clone()).unwrap_or_else(|| providers::http::redact(&m.url));
-            let qualities: Vec<(Option<String>, SharedString)> = manifest
-                .as_ref()
-                .map(|mf| std::iter::once((None, SharedString::from("Default"))).chain(mf.qualities.iter().map(|(v, l)| (Some(v.clone()), l.clone().into()))).collect())
-                .unwrap_or_default();
-            let (u1, u2, u3) = (m.url.clone(), m.url.clone(), m.url.clone());
+        for (i, pl) in self.plugins.clone().into_iter().enumerate() {
+            let m = &pl.manifest;
+            let pid = m.id.clone();
+            let ppath = pl.runtime.path.to_string_lossy().to_string();
+            let name = if m.version.is_empty() {
+                m.name.clone()
+            } else {
+                format!("{} {}", m.name, m.version)
+            };
+            let detail = if m.author.is_empty() {
+                m.description.clone()
+            } else if m.description.is_empty() {
+                format!("Created by {}", m.author)
+            } else {
+                format!("Created by {} · {}", m.author, m.description)
+            };
+            let cta_url = m.cta_url.clone();
             rows.push(row(
                 self,
                 &name,
                 &detail,
                 div()
                     .flex()
+                    .flex_wrap()
                     .items_center()
-                    .gap(px(10.0))
-                    .when(qualities.len() > 1, |d| {
-                        d.child(segmented(leak(i), qualities, &m.quality, self, move |a, v, cx| a.set_module(&u3, cx, |e| e.quality = v), cx))
+                    .gap(px(8.0))
+                    .when(!m.cta_label.is_empty() && !m.cta_url.is_empty(), |d| {
+                        d.child(pill_button(
+                            ("ext-cta", i),
+                            Some("star"),
+                            m.cta_label.clone(),
+                            false,
+                            self,
+                            move |_, _, _| {
+                                let _ = open::that(&cta_url);
+                            },
+                            cx,
+                        ))
                     })
-                    .child(switch(leak(100 + i), m.enabled, self, move |a, on, cx| a.set_module(&u1, cx, |e| e.enabled = on), cx))
                     .child(
                         div()
-                            .id(("module-remove", i))
+                            .id(("ext-remove", i))
                             .cursor_pointer()
                             .child(svg_icon("trash", 14.0, p.secondary))
-                            .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| this.remove_module(&u2, cx))),
+                            .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                                this.remove_plugin_file(ppath.clone(), cx);
+                            })),
                     )
                     .into_any_element(),
+            ));
+            if !m.config_label.is_empty() {
+                let pid_cfg = pid.clone();
+                rows.push(row(
+                    self,
+                    &m.config_label,
+                    &m.config_hint,
+                    div()
+                        .flex()
+                        .flex_wrap()
+                        .items_center()
+                        .gap(px(6.0))
+                        .child(self.field("plugin_config_dir", 220.0))
+                        .child(pill_button(
+                            ("ext-cfg", i),
+                            Some("refresh-cw"),
+                            "Save & Reload",
+                            false,
+                            self,
+                            move |a, w, cx| a.save_plugin_config_dir(pid_cfg.clone(), w, cx),
+                            cx,
+                        ))
+                        .into_any_element(),
+                ));
+            }
+        }
+        for (path, err) in &self.plugin_errors {
+            rows.push(row(
+                self,
+                "Extension error",
+                &format!("{path}: {err}"),
+                div().into_any_element(),
             ));
         }
         rows.push(row(
             self,
-            "Add a module",
-            "Paste a module's manifest URL. Modules add search scopes and Hi-Res sources; the URL is kept in the system keychain.",
-            div().flex().gap(px(6.0)).child(self.field("module_url", 260.0)).child(pill_button("module-add", Some("plus"), "Add", false, self, |a, w, cx| a.add_module(w, cx), cx)).into_any_element(),
+            "Add an extension",
+            "Choose an Anora extension file (.anp). Anora copies it into its data folder so you can delete the original file afterwards.",
+            pill_button(
+                "ext-browse",
+                Some("folder-open"),
+                "Choose File (.anp)…",
+                true,
+                self,
+                |a, _, cx| a.choose_plugin_file(cx),
+                cx,
+            )
+            .into_any_element(),
         ));
-        vec![group(self, "Modules", rows)]
+        vec![group(self, "Extensions", rows)]
     }
 
     fn settings_scrobbling(&mut self, cx: &mut Context<Self>) -> Vec<AnyElement> {

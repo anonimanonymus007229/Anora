@@ -538,6 +538,13 @@ pub struct DesktopSettings {
     pub media_keys: bool,
 }
 
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct PluginsSettings {
+    pub plugin_paths: Vec<String>,
+    pub config_dirs: std::collections::BTreeMap<String, String>,
+}
+
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Settings {
@@ -551,6 +558,7 @@ pub struct Settings {
     pub library: LibrarySettings,
     pub appearance: AppearanceSettings,
     pub desktop: DesktopSettings,
+    pub plugins: PluginsSettings,
     /// The first-run guide was finished or skipped.
     pub onboarded: bool,
 }

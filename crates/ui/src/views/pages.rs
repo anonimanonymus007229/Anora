@@ -21,6 +21,7 @@ impl Anora {
         match &route {
             Route::Settings | Route::SettingsPage { .. } => return self.render_settings(cx),
             Route::Debug => return self.render_debug(cx),
+            Route::Extension { id } => return self.render_extension(&id.clone(), cx),
             _ => {}
         }
         let key = crate::app::page_key(&route, &self.scope);
@@ -60,6 +61,11 @@ impl Anora {
                 let content = self.module_results(tracks, cx);
                 self.search_frame(&query, content, cx)
             }
+            Page::PluginSearch { plugin_id, tracks } => {
+                let query = if let Route::Search { query } = &route { query.clone() } else { String::new() };
+                let content = self.plugin_results(plugin_id, tracks, cx);
+                self.search_frame(&query, content, cx)
+            }
             Page::Tracks { title, tracks } => self.tracks_page(&route, title, tracks, cx),
             Page::SpotifyHome(lists) => self.spotify_home(lists, cx),
             Page::SpotifyPlaylist { playlist, tracks, matching } => self.spotify_playlist(playlist, tracks, *matching, cx),
@@ -89,7 +95,7 @@ impl Anora {
         let no_match = self.list_query(cx).filter(|_| tracks.is_empty());
         let artist_link = header.artists.iter().find_map(|a| a.id.clone());
         let artist_line = if header.artists.is_empty() { header.subtitle.clone() } else { model::join_artists(&header.artists) };
-        let (t1, t2, s1) = (tracks.clone(), tracks.clone(), source.clone());
+        let (t1, t2, t3, s1) = (tracks.clone(), tracks.clone(), tracks.clone(), source.clone());
         let s2 = source.clone();
         let ctx = RowContext { id: "collection", tracks: tracks.clone(), source, show_art: !album, show_album: !album, numbered: album };
         let list = track_list(self, &ctx, cx);
@@ -151,6 +157,9 @@ impl Anora {
                                     .pt(px(16.0))
                                     .child(pill_button("play-all", Some("play"), "Play", true, self, move |a, _, cx| a.play_list(&t1, 0, s1.clone(), cx), cx))
                                     .child(pill_button("shuffle-all", Some("shuffle"), "Shuffle", true, self, move |a, _, cx| a.shuffle_list(&t2, s2.clone(), cx), cx))
+                                    .when(!t3.is_empty() && !self.plugins.is_empty(), |d| {
+                                        d.child(pill_button("download-collection", Some("download"), "Download", false, self, move |a, _, cx| a.open_plugin_download(t3.as_ref().clone(), cx), cx))
+                                    })
                                     .when_some(library.filter(|_| signed_in), |d, lib| {
                                         let label = if lib.saved { "Remove from Library" } else { "Add to Library" };
                                         d.child(pill_button("library-toggle", Some(if lib.saved { "check" } else { "plus" }), label, false, self, move |a, _, cx| a.toggle_saved(lib.playlist_id.clone(), !lib.saved, cx), cx))
@@ -281,6 +290,11 @@ impl Anora {
                 scopes.push(Scope::Module(m.url.clone()));
             }
         }
+        for plugin in &self.plugins {
+            for pr in plugin.providers.iter().filter(|e| e.enabled && e.has_search) {
+                scopes.push(Scope::Plugin(plugin.manifest.id.clone(), pr.id.clone()));
+            }
+        }
         let options: Vec<(Scope, SharedString)> = scopes.iter().map(|s| (s.clone(), s.label(self).into())).collect();
         let selected = self.scope.clone();
         div()
@@ -295,24 +309,124 @@ impl Anora {
 
     /// The search page's bar (web SearchPage + SearchField): a 38px pill,
     /// at most 492px wide, centred, 12px above and below, on header material.
-    fn search_bar(&mut self, _cx: &mut Context<Self>) -> AnyElement {
+    fn search_bar(&mut self, cx: &mut Context<Self>) -> AnyElement {
         let p = self.palette;
+        let current_label = match &self.scope {
+            Scope::Plugin(plugin_id, provider_id) => self
+                .plugins
+                .iter()
+                .find(|p| p.manifest.id == *plugin_id)
+                .and_then(|p| p.providers.iter().find(|pr| pr.id == *provider_id))
+                .map(|pr| pr.label().to_string())
+                .unwrap_or_else(|| provider_id.clone()),
+            _ => "YouTube Music".to_string(),
+        };
+        let menu_open = self.search_provider_menu;
+        let providers: Vec<(Option<(String, String)>, String)> = std::iter::once((None, "YouTube Music".to_string()))
+            .chain(self.plugins.iter().flat_map(|pl| {
+                pl.providers
+                    .iter()
+                    .filter(|pr| pr.enabled && pr.has_search)
+                    .map(|pr| (Some((pl.manifest.id.clone(), pr.id.clone())), pr.label().to_string()))
+            }))
+            .collect();
+
         div()
+            .relative()
             .flex()
             .justify_center()
             .py(px(12.0))
             .bg(p.header_material)
             .child(
-                div().w(px(492.0)).max_w_full().child(
-                    gpui_kit::component::input::Input::new(&self.search_input)
-                        .prefix(svg_icon("search", 15.0, p.secondary))
-                        .cleanable(true)
-                        .h(px(38.0))
-                        .rounded(px(1000.0))
-                        .ty(ty::BODY)
-                        .border_color(p.search_border)
-                        .bg(p.page_bg),
-                ),
+                div()
+                    .relative()
+                    .w(px(560.0))
+                    .max_w_full()
+                    .flex()
+                    .items_center()
+                    .gap(px(8.0))
+                    .child(
+                        div()
+                            .id("search-provider-btn")
+                            .flex()
+                            .items_center()
+                            .gap(px(6.0))
+                            .h(px(38.0))
+                            .px(px(12.0))
+                            .rounded(px(1000.0))
+                            .bg(p.page_bg)
+                            .border_1()
+                            .border_color(p.search_border)
+                            .cursor_pointer()
+                            .hover(move |d| d.bg(p.quinary))
+                            .child(svg_icon("search", 14.0, p.secondary))
+                            .child(div().ty(ty::BODY_EMPHASIZED).text_color(p.primary).child(current_label))
+                            .child(svg_icon("chevron-down", 13.0, p.secondary))
+                            .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                                this.search_provider_menu = !this.search_provider_menu;
+                                cx.notify();
+                            })),
+                    )
+                    .child(
+                        div().flex_1().min_w_0().child(
+                            gpui_kit::component::input::Input::new(&self.search_input)
+                                .prefix(svg_icon("search", 15.0, p.secondary))
+                                .cleanable(true)
+                                .h(px(38.0))
+                                .rounded(px(1000.0))
+                                .ty(ty::BODY)
+                                .border_color(p.search_border)
+                                .bg(p.page_bg),
+                        ),
+                    )
+                    .when(menu_open, |d| {
+                        d.child(
+                            div()
+                                .id("search-provider-menu")
+                                .absolute()
+                                .top(px(44.0))
+                                .left_0()
+                                .w(px(230.0))
+                                .p(px(6.0))
+                                .rounded(px(12.0))
+                                .bg(p.page_bg)
+                                .border_1()
+                                .border_color(p.divider)
+                                .shadow_lg()
+                                .flex()
+                                .flex_col()
+                                .gap(px(2.0))
+                                .children(providers.into_iter().enumerate().map(|(i, (id, label))| {
+                                    let active = match (&self.scope, &id) {
+                                        (Scope::Plugin(cur_pl, cur_pr), Some((pl, pr))) => cur_pl == pl && cur_pr == pr,
+                                        (s, None) if !matches!(s, Scope::Plugin(_, _)) => true,
+                                        _ => false,
+                                    };
+                                    div()
+                                        .id(("sp-item", i))
+                                        .flex()
+                                        .items_center()
+                                        .gap(px(8.0))
+                                        .px(px(10.0))
+                                        .py(px(7.0))
+                                        .rounded(px(8.0))
+                                        .cursor_pointer()
+                                        .ty(ty::BODY)
+                                        .when(active, |d| d.bg(p.key.opacity(0.22)).text_color(p.primary))
+                                        .when(!active, |d| d.text_color(p.primary).hover(move |d| d.bg(p.quinary)))
+                                        .child(svg_icon("search", 13.0, p.secondary))
+                                        .child(label)
+                                        .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                                            this.search_provider_menu = false;
+                                            let next = match &id {
+                                                Some((pl, pr)) => Scope::Plugin(pl.clone(), pr.clone()),
+                                                None => Scope::All,
+                                            };
+                                            this.set_scope(next, cx);
+                                        }))
+                                })),
+                        )
+                    }),
             )
             .into_any_element()
     }
@@ -399,6 +513,22 @@ impl Anora {
             .when(hi_res > 0, |d| d.child(div().pb(px(8.0)).ty(ty::CALLOUT).text_color(p.secondary).child(format!("{hi_res} Hi-Res results"))))
             .child(list)
             .into_any_element()
+    }
+
+    fn plugin_results(&mut self, plugin_id: &str, tracks: &[providers::plugins::PluginTrack], cx: &mut Context<Self>) -> AnyElement {
+        if tracks.is_empty() {
+            return empty_state(self, "search", "No Results", "This plugin provider found nothing for that search.");
+        }
+        let rows: Vec<Track> = tracks.iter().map(|t| self.plugin_track_to_track(plugin_id, t)).collect();
+        let ctx = RowContext {
+            id: "plugin-search",
+            tracks: Rc::new(rows),
+            source: Anora::source("Plugin Search", SourceType::Search, None),
+            show_art: true,
+            show_album: true,
+            numbered: false,
+        };
+        track_list(self, &ctx, cx).into_any_element()
     }
 
     // ---- Spotify -------------------------------------------------------------------

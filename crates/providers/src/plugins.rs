@@ -1,0 +1,382 @@
+//! Generic external plugin host (newline-delimited JSON-RPC over stdio).
+//!
+//! Any standalone plugin executable can be loaded by path. Anora knows
+//! nothing about the plugin's internals, APIs, or protocols — the plugin
+//! advertises its own manifest, providers, qualities, search, and download
+//! capabilities.
+
+use std::io::{BufRead, BufReader, Write};
+use std::path::{Path, PathBuf};
+use std::process::{Child, ChildStdin, ChildStdout, Command, Stdio};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::Arc;
+
+use anyhow::{Context, Result, bail};
+use parking_lot::Mutex;
+use serde::{Deserialize, Deserializer, Serialize};
+use serde_json::{Value, json};
+
+fn de_null_str<'de, D: Deserializer<'de>>(d: D) -> Result<String, D::Error> {
+    Ok(Option::<String>::deserialize(d)?.unwrap_or_default())
+}
+
+fn de_null_vec<'de, D: Deserializer<'de>, T: Deserialize<'de>>(d: D) -> Result<Vec<T>, D::Error> {
+    Ok(Option::<Vec<T>>::deserialize(d)?.unwrap_or_default())
+}
+
+fn de_null_i64<'de, D: Deserializer<'de>>(d: D) -> Result<i64, D::Error> {
+    Ok(Option::<i64>::deserialize(d)?.unwrap_or(0))
+}
+
+fn de_null_bool<'de, D: Deserializer<'de>>(d: D) -> Result<bool, D::Error> {
+    Ok(Option::<bool>::deserialize(d)?.unwrap_or(false))
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PluginManifest {
+    #[serde(default, deserialize_with = "de_null_str")]
+    pub id: String,
+    #[serde(default, deserialize_with = "de_null_str")]
+    pub name: String,
+    #[serde(default, deserialize_with = "de_null_str")]
+    pub version: String,
+    #[serde(default, deserialize_with = "de_null_str")]
+    pub author: String,
+    #[serde(default, deserialize_with = "de_null_str")]
+    pub description: String,
+    #[serde(default, deserialize_with = "de_null_str")]
+    pub badge: String,
+    #[serde(default, deserialize_with = "de_null_str")]
+    pub cta_label: String,
+    #[serde(default, deserialize_with = "de_null_str")]
+    pub cta_url: String,
+    #[serde(default, deserialize_with = "de_null_str")]
+    pub config_label: String,
+    #[serde(default, deserialize_with = "de_null_str")]
+    pub config_hint: String,
+    #[serde(default, deserialize_with = "de_null_str")]
+    pub default_config_dir: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PluginQualityOption {
+    #[serde(default, deserialize_with = "de_null_str")]
+    pub id: String,
+    #[serde(default, deserialize_with = "de_null_str")]
+    pub label: String,
+    #[serde(default, deserialize_with = "de_null_str")]
+    pub description: String,
+    #[serde(default, deserialize_with = "de_null_str")]
+    pub kind: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PluginProvider {
+    #[serde(default, deserialize_with = "de_null_str")]
+    pub id: String,
+    #[serde(default, deserialize_with = "de_null_str")]
+    pub name: String,
+    #[serde(default, deserialize_with = "de_null_str")]
+    pub display_name: String,
+    #[serde(default, deserialize_with = "de_null_str")]
+    pub version: String,
+    #[serde(default, deserialize_with = "de_null_str")]
+    pub description: String,
+    #[serde(default)]
+    pub enabled: bool,
+    #[serde(default, deserialize_with = "de_null_str")]
+    pub error_message: String,
+    #[serde(default)]
+    pub has_search: bool,
+    #[serde(default)]
+    pub has_download: bool,
+    #[serde(default, deserialize_with = "de_null_vec")]
+    pub quality_options: Vec<PluginQualityOption>,
+}
+
+impl PluginProvider {
+    pub fn label(&self) -> &str {
+        if self.display_name.is_empty() {
+            if self.name.is_empty() { &self.id } else { &self.name }
+        } else {
+            &self.display_name
+        }
+    }
+}
+
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+pub struct PluginTrack {
+    #[serde(default, deserialize_with = "de_null_str")]
+    pub id: String,
+    #[serde(default, deserialize_with = "de_null_str")]
+    pub name: String,
+    #[serde(default, deserialize_with = "de_null_str")]
+    pub artists: String,
+    #[serde(default, deserialize_with = "de_null_str")]
+    pub album_name: String,
+    #[serde(default, deserialize_with = "de_null_str")]
+    pub album_artist: String,
+    #[serde(default, deserialize_with = "de_null_i64")]
+    pub duration_ms: i64,
+    #[serde(default, deserialize_with = "de_null_str")]
+    pub cover_url: String,
+    #[serde(default, deserialize_with = "de_null_str")]
+    pub release_date: String,
+    #[serde(default, deserialize_with = "de_null_i64")]
+    pub track_number: i64,
+    #[serde(default, deserialize_with = "de_null_str")]
+    pub isrc: String,
+    #[serde(default, deserialize_with = "de_null_str")]
+    pub provider_id: String,
+    #[serde(default, deserialize_with = "de_null_bool")]
+    pub explicit: bool,
+    #[serde(default)]
+    pub extra: Value,
+}
+
+#[derive(Clone, Debug)]
+pub struct PluginDownloadRequest {
+    pub provider_id: String,
+    pub quality: String,
+    pub output_dir: PathBuf,
+    pub embed_metadata: bool,
+    pub embed_lyrics: bool,
+    pub track_id: String,
+    pub title: String,
+    pub artist: String,
+    pub album: String,
+    pub album_artist: String,
+    pub cover_url: String,
+    pub duration_ms: i64,
+    pub track_number: i64,
+    pub release_date: String,
+    pub isrc: String,
+    pub source_provider: String,
+    pub item_id: String,
+    pub extra: Value,
+}
+
+#[derive(Clone, Debug)]
+pub struct PluginDownloadOutcome {
+    pub file_path: PathBuf,
+}
+
+#[derive(Clone, Debug)]
+pub struct VerificationRequired {
+    pub plugin_id: String,
+    pub provider_id: String,
+    pub auth_url: String,
+}
+
+impl std::fmt::Display for VerificationRequired {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "Verification required for {} ({})", self.provider_id, self.plugin_id)
+    }
+}
+
+impl std::error::Error for VerificationRequired {}
+
+struct RpcIo {
+    child: Child,
+    stdin: ChildStdin,
+    stdout: BufReader<ChildStdout>,
+}
+
+impl Drop for RpcIo {
+    fn drop(&mut self) {
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+    }
+}
+
+pub struct PluginRuntime {
+    pub path: PathBuf,
+    pub manifest: PluginManifest,
+    io: Mutex<RpcIo>,
+    next_id: AtomicU64,
+}
+
+fn prepare_plugin_binary(path: &Path, data_dir: &Path) -> Result<PathBuf> {
+    let bytes = std::fs::read(path).with_context(|| format!("reading plugin {}", path.display()))?;
+    let payload = bytes.strip_prefix(b"ANP1").unwrap_or(&bytes);
+    let hash = format!("{:x}", md5::compute(payload));
+    let cache_dir = data_dir.join("plugins").join("cache");
+    std::fs::create_dir_all(&cache_dir)?;
+    let bin_name = if cfg!(windows) {
+        format!("{hash}.exe")
+    } else {
+        hash
+    };
+    let cached = cache_dir.join(bin_name);
+    if !cached.exists() {
+        std::fs::write(&cached, payload)?;
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let _ = std::fs::set_permissions(&cached, std::fs::Permissions::from_mode(0o700));
+        }
+    }
+    Ok(cached)
+}
+
+impl PluginRuntime {
+    pub fn spawn(path: &Path, data_dir: &Path, config_dir: Option<&str>) -> Result<(Arc<Self>, Vec<PluginProvider>)> {
+        if !path.is_file() {
+            bail!("Plugin file not found: {}", path.display());
+        }
+        let exec_path = prepare_plugin_binary(path, data_dir)?;
+        let mut cmd = Command::new(&exec_path);
+        cmd.arg("--stdio")
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::inherit());
+        #[cfg(windows)]
+        {
+            use std::os::windows::process::CommandExt;
+            cmd.creation_flags(0x0800_0000);
+        }
+        let mut child = cmd
+            .spawn()
+            .with_context(|| format!("starting plugin {}", path.display()))?;
+        let stdin = child.stdin.take().context("plugin stdin missing")?;
+        let stdout = BufReader::new(child.stdout.take().context("plugin stdout missing")?);
+        let io = Mutex::new(RpcIo { child, stdin, stdout });
+
+        let mut rt = Self {
+            path: path.to_path_buf(),
+            manifest: PluginManifest::default(),
+            io,
+            next_id: AtomicU64::new(1),
+        };
+        let manifest_val = rt.call("manifest", json!({}))?;
+        let manifest: PluginManifest =
+            serde_json::from_value(manifest_val).context("parsing plugin manifest")?;
+        rt.manifest = manifest;
+
+        let effective_config = config_dir
+            .filter(|s| !s.trim().is_empty())
+            .unwrap_or(&rt.manifest.default_config_dir);
+        let plugin_data = data_dir.join("plugins").join(&rt.manifest.id);
+        std::fs::create_dir_all(&plugin_data)?;
+        let providers_val = rt.call(
+            "init",
+            json!({
+                "data_dir": plugin_data.to_string_lossy(),
+                "config_dir": effective_config,
+            }),
+        )?;
+        let providers: Vec<PluginProvider> =
+            serde_json::from_value(providers_val).context("parsing plugin providers")?;
+        Ok((Arc::new(rt), providers))
+    }
+
+    fn call(&self, method: &str, params: Value) -> Result<Value> {
+        let id = self.next_id.fetch_add(1, Ordering::Relaxed);
+        let req = json!({ "id": id, "method": method, "params": params });
+        let mut line = serde_json::to_string(&req)?;
+        line.push('\n');
+
+        let mut io = self.io.lock();
+        io.stdin
+            .write_all(line.as_bytes())
+            .context("writing to plugin")?;
+        io.stdin.flush().context("flushing plugin stdin")?;
+
+        let mut resp_line = String::new();
+        let n = io
+            .stdout
+            .read_line(&mut resp_line)
+            .context("reading plugin response")?;
+        if n == 0 {
+            bail!("Plugin {} exited unexpectedly", self.path.display());
+        }
+        let resp: Value = serde_json::from_str(resp_line.trim())
+            .with_context(|| format!("invalid JSON from plugin: {}", resp_line.trim()))?;
+        if let Some(err) = resp.get("error").filter(|e| !e.is_null()) {
+            let code = err["code"].as_str().unwrap_or("");
+            if code == "verification_required" {
+                return Err(anyhow::Error::new(VerificationRequired {
+                    plugin_id: self.manifest.id.clone(),
+                    provider_id: err["provider_id"].as_str().unwrap_or("").to_string(),
+                    auth_url: err["auth_url"].as_str().unwrap_or("").to_string(),
+                }));
+            }
+            let msg = err["message"]
+                .as_str()
+                .filter(|s| !s.is_empty())
+                .unwrap_or("plugin call failed");
+            bail!("{msg}");
+        }
+        Ok(resp.get("result").cloned().unwrap_or(Value::Null))
+    }
+
+    pub fn list_providers(&self) -> Result<Vec<PluginProvider>> {
+        let val = self.call("list_providers", json!({}))?;
+        Ok(serde_json::from_value(val)?)
+    }
+
+    pub fn set_provider_enabled(&self, provider_id: &str, enabled: bool) -> Result<Vec<PluginProvider>> {
+        let val = self.call(
+            "set_provider_enabled",
+            json!({ "provider_id": provider_id, "enabled": enabled }),
+        )?;
+        Ok(serde_json::from_value(val)?)
+    }
+
+    pub fn search(&self, provider_id: &str, query: &str, limit: isize) -> Result<Vec<PluginTrack>> {
+        let val = self.call(
+            "search",
+            json!({ "provider_id": provider_id, "query": query, "limit": limit }),
+        )?;
+        let mut tracks: Vec<PluginTrack> = serde_json::from_value(val)?;
+        for t in &mut tracks {
+            if t.provider_id.is_empty() {
+                t.provider_id = provider_id.to_string();
+            }
+        }
+        Ok(tracks)
+    }
+
+    pub fn download(&self, req: &PluginDownloadRequest) -> Result<PluginDownloadOutcome> {
+        let val = self.call(
+            "download",
+            json!({
+                "provider_id": req.provider_id,
+                "quality": req.quality,
+                "output_dir": req.output_dir.to_string_lossy(),
+                "embed_metadata": req.embed_metadata,
+                "embed_lyrics": req.embed_lyrics,
+                "track": {
+                    "id": req.track_id,
+                    "title": req.title,
+                    "artist": req.artist,
+                    "album": req.album,
+                    "album_artist": req.album_artist,
+                    "cover_url": req.cover_url,
+                    "duration_ms": req.duration_ms,
+                    "track_number": req.track_number,
+                    "release_date": req.release_date,
+                    "isrc": req.isrc,
+                    "source_provider": req.source_provider,
+                    "item_id": req.item_id,
+                    "extra": req.extra,
+                }
+            }),
+        )?;
+        let file_path = val["file_path"]
+            .as_str()
+            .filter(|s| !s.is_empty())
+            .context("plugin download returned no file_path")?;
+        Ok(PluginDownloadOutcome {
+            file_path: PathBuf::from(file_path),
+        })
+    }
+
+    pub fn complete_verification(&self, provider_id: &str, grant: &str) -> Result<()> {
+        self.call(
+            "complete_verification",
+            json!({ "provider_id": provider_id, "grant": grant }),
+        )?;
+        Ok(())
+    }
+}

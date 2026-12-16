@@ -137,6 +137,16 @@ impl Anora {
             items.push(row(format!("lib-{section:?}").into(), glyph, section.title().into(), selected, target, cx));
         }
 
+        if !self.plugins.is_empty() {
+            items.push(header("Extensions").into_any_element());
+            for (i, pl) in self.plugins.clone().into_iter().enumerate() {
+                let target = Route::Extension { id: pl.manifest.id.clone() };
+                let selected = route == target;
+                let glyph = svg_icon("plug", 18.0, if selected { p.key } else { p.primary }).into_any_element();
+                items.push(row(format!("nav-ext-{i}").into(), glyph, pl.manifest.name, selected, target, cx));
+            }
+        }
+
         if self.accounts.spotify_name.is_some() {
             items.push(header("Spotify").into_any_element());
             let selected = route == Route::Spotify;

@@ -984,6 +984,509 @@ impl Anora {
             cx.notify();
         }
     }
+
+    // ---- External Plugins ------------------------------------------------------------
+
+    pub fn load_plugins(&mut self, cx: &mut Context<Self>) {
+        self.plugins.clear();
+        self.plugin_errors.clear();
+        self.refresh_plugin_downloaded(cx);
+
+        let paths = self.settings.plugins.plugin_paths.clone();
+        if paths.is_empty() {
+            cx.notify();
+            return;
+        }
+        let config_dirs = self.settings.plugins.config_dirs.clone();
+        let data_dir = storage::data_dir();
+        self.bg(
+            cx,
+            move || -> (Vec<crate::app::LoadedPlugin>, Vec<(String, String)>) {
+                let mut loaded = Vec::new();
+                let mut errors = Vec::new();
+                for p_str in paths {
+                    let p = std::path::PathBuf::from(p_str.trim());
+                    // Try matching an existing config dir by any stored key, or default on the plugin side.
+                    match providers::plugins::PluginRuntime::spawn(&p, &data_dir, None) {
+                        Ok((rt, providers)) => {
+                            let manifest = rt.manifest.clone();
+                            let custom_cfg = config_dirs.get(&manifest.id).cloned();
+                            if let Some(cfg) = custom_cfg.filter(|s| !s.trim().is_empty()) {
+                                drop(rt);
+                                match providers::plugins::PluginRuntime::spawn(&p, &data_dir, Some(&cfg)) {
+                                    Ok((rt2, providers2)) => {
+                                        let m2 = rt2.manifest.clone();
+                                        loaded.push(crate::app::LoadedPlugin {
+                                            runtime: rt2,
+                                            manifest: m2,
+                                            providers: providers2,
+                                        });
+                                    }
+                                    Err(e) => errors.push((p_str, format!("{e:#}"))),
+                                }
+                            } else {
+                                loaded.push(crate::app::LoadedPlugin {
+                                    runtime: rt,
+                                    manifest,
+                                    providers,
+                                });
+                            }
+                        }
+                        Err(e) => errors.push((p_str, format!("{e:#}"))),
+                    }
+                }
+                (loaded, errors)
+            },
+            |this, (loaded, errors), cx| {
+                this.plugins = loaded;
+                this.plugin_errors = errors;
+                if this.plugin_search_provider.is_none() {
+                    this.plugin_search_provider = this
+                        .plugins
+                        .iter()
+                        .find_map(|pl| {
+                            pl.providers
+                                .iter()
+                                .find(|pr| pr.enabled && pr.has_search)
+                                .map(|pr| (pl.manifest.id.clone(), pr.id.clone()))
+                        });
+                }
+                cx.notify();
+            },
+        );
+    }
+
+    pub fn choose_plugin_file(&mut self, cx: &mut Context<Self>) {
+        let picked = cx.prompt_for_paths(PathPromptOptions {
+            files: true,
+            directories: false,
+            multiple: false,
+            prompt: Some("Choose an Anora Extension (.anp)".into()),
+        });
+        cx.spawn(async move |this, cx| {
+            let Ok(Ok(Some(paths))) = picked.await else { return };
+            let Some(path) = paths.into_iter().find(|p| p.is_file()) else { return };
+            let _ = this.update(cx, |this, cx| this.install_plugin_file(path, cx));
+        })
+        .detach();
+    }
+
+    pub fn install_plugin_file(&mut self, src: std::path::PathBuf, cx: &mut Context<Self>) {
+        if !src.is_file() {
+            self.toast_error("Extension file does not exist");
+            return;
+        }
+        let installed_dir = storage::data_dir().join("plugins").join("installed");
+        if let Err(e) = std::fs::create_dir_all(&installed_dir) {
+            self.toast_error(format!("Could not create plugins folder: {e}"));
+            return;
+        }
+        let file_name = src
+            .file_name()
+            .map(|n| n.to_string_lossy().into_owned())
+            .unwrap_or_else(|| "extension.anp".into());
+        let dest = installed_dir.join(&file_name);
+        if src != dest {
+            if let Err(e) = std::fs::copy(&src, &dest) {
+                self.toast_error(format!("Could not copy extension: {e}"));
+                return;
+            }
+        }
+        let dest_str = dest.to_string_lossy().into_owned();
+        if !self.settings.plugins.plugin_paths.contains(&dest_str) {
+            self.update_settings(cx, |s| s.plugins.plugin_paths.push(dest_str));
+        }
+        self.load_plugins(cx);
+        self.toast("Loading extension…");
+    }
+
+    pub fn add_plugin_file(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let path = self.field_value("plugin_file", cx);
+        if path.is_empty() {
+            self.toast_error("Enter a path to a plugin file (.anp)");
+            return;
+        }
+        self.clear_field("plugin_file", window, cx);
+        self.install_plugin_file(std::path::PathBuf::from(path), cx);
+    }
+
+    pub fn remove_plugin_file(&mut self, path: String, cx: &mut Context<Self>) {
+        let installed_dir = storage::data_dir().join("plugins").join("installed");
+        let p = std::path::PathBuf::from(&path);
+        if p.starts_with(&installed_dir) {
+            let _ = std::fs::remove_file(&p);
+        }
+        self.update_settings(cx, |s| s.plugins.plugin_paths.retain(|x| x != &path));
+        self.load_plugins(cx);
+        self.toast("Extension removed");
+    }
+
+    pub fn save_plugin_config_dir(&mut self, plugin_id: String, _window: &mut Window, cx: &mut Context<Self>) {
+        let dir = self.field_value("plugin_config_dir", cx);
+        if dir.is_empty() {
+            self.toast_error("Enter a folder path");
+            return;
+        }
+        self.update_settings(cx, |s| {
+            s.plugins.config_dirs.insert(plugin_id, dir);
+        });
+        self.load_plugins(cx);
+        self.toast("Reloading plugin…");
+    }
+
+    pub fn set_plugin_provider_enabled(&mut self, plugin_id: String, provider_id: String, enabled: bool, cx: &mut Context<Self>) {
+        let Some(rt) = self.plugins.iter().find(|p| p.manifest.id == plugin_id).map(|p| p.runtime.clone()) else {
+            return;
+        };
+        self.bg(
+            cx,
+            move || rt.set_provider_enabled(&provider_id, enabled),
+            move |this, res, cx| match res {
+                Ok(providers) => {
+                    if let Some(pl) = this.plugins.iter_mut().find(|p| p.manifest.id == plugin_id) {
+                        pl.providers = providers;
+                    }
+                    cx.notify();
+                }
+                Err(e) => this.toast_error(format!("{e:#}")),
+            },
+        );
+    }
+
+    pub fn search_plugin(&mut self, cx: &mut Context<Self>) {
+        let query = self.field_value("plugin_search", cx);
+        if query.is_empty() {
+            return;
+        }
+        let Some((plugin_id, provider_id)) = self.plugin_search_provider.clone() else {
+            self.toast_error("No enabled plugin search provider selected");
+            return;
+        };
+        let Some(rt) = self.plugins.iter().find(|p| p.manifest.id == plugin_id).map(|p| p.runtime.clone()) else {
+            self.toast_error("Plugin is not loaded");
+            return;
+        };
+        self.plugin_searching = true;
+        cx.notify();
+        self.bg(
+            cx,
+            move || rt.search(&provider_id, &query, 25),
+            move |this, res, cx| {
+                this.plugin_searching = false;
+                match res {
+                    Ok(tracks) => this.plugin_search_results = Some((plugin_id, tracks)),
+                    Err(e) => {
+                        if let Some(v) = e.downcast_ref::<providers::plugins::VerificationRequired>() {
+                            if !v.auth_url.is_empty() {
+                                let _ = open::that(&v.auth_url);
+                            }
+                            this.dialog = Some(crate::views::dialogs::DialogRequest::PluginVerify {
+                                plugin_id: v.plugin_id.clone(),
+                                provider_id: v.provider_id.clone(),
+                                auth_url: v.auth_url.clone(),
+                                tracks: Vec::new(),
+                                quality: String::new(),
+                            });
+                        } else {
+                            this.toast_error(format!("Plugin search failed: {e:#}"));
+                        }
+                    }
+                }
+                cx.notify();
+            },
+        );
+    }
+
+    pub fn plugin_track_to_track(&mut self, plugin_id: &str, t: &providers::plugins::PluginTrack) -> Track {
+        let video_id = format!("plugin:{}:{}:{}", plugin_id, t.provider_id, t.id);
+        self.plugin_tracks.insert(video_id.clone(), (plugin_id.to_string(), t.clone()));
+        let artists = if t.artists.is_empty() {
+            Vec::new()
+        } else {
+            t.artists
+                .split(',')
+                .map(|a| model::ArtistRef {
+                    name: a.trim().to_string(),
+                    id: None,
+                })
+                .collect()
+        };
+        Track {
+            video_id,
+            title: t.name.clone(),
+            artists,
+            album: if t.album_name.is_empty() {
+                None
+            } else {
+                Some(model::AlbumRef {
+                    name: t.album_name.clone(),
+                    id: None,
+                })
+            },
+            duration_sec: (t.duration_ms > 0).then(|| (t.duration_ms / 1000) as u32),
+            thumbnail: (!t.cover_url.is_empty()).then(|| t.cover_url.clone()),
+            explicit: t.explicit,
+            index: (t.track_number > 0).then(|| t.track_number as u32),
+            plays: None,
+            unavailable: None,
+            local_path: None,
+        }
+    }
+
+    pub fn open_plugin_download(&mut self, tracks: Vec<Track>, cx: &mut Context<Self>) {
+        if tracks.is_empty() {
+            self.toast("Nothing to download");
+            return;
+        }
+        let download_exts: Vec<(String, providers::plugins::PluginProvider)> = self
+            .plugins
+            .iter()
+            .flat_map(|pl| {
+                pl.providers
+                    .iter()
+                    .filter(|pr| pr.enabled && pr.has_download)
+                    .map(|pr| (pl.manifest.id.clone(), pr.clone()))
+            })
+            .collect();
+        if download_exts.is_empty() && !(tracks.len() == 1 && !tracks[0].video_id.contains(':')) {
+            self.toast_error("No enabled plugin download providers found");
+            return;
+        }
+        let valid_provider = self.plugin_dl_provider.as_ref().is_some_and(|(pl, pr)| {
+            pl == "__youtube__" || download_exts.iter().any(|(pl2, pr2)| pl2 == pl && &pr2.id == pr)
+        });
+        if !valid_provider {
+            if let Some((pl, pr)) = download_exts.first() {
+                self.plugin_dl_provider = Some((pl.clone(), pr.id.clone()));
+                self.plugin_dl_quality = pr.quality_options.first().map(|q| q.id.clone());
+            } else {
+                self.plugin_dl_provider = Some(("__youtube__".into(), "__youtube__".into()));
+                self.plugin_dl_quality = None;
+            }
+        }
+        self.dialog = Some(crate::views::dialogs::DialogRequest::PluginDownload(tracks));
+        cx.notify();
+    }
+
+    pub fn download_with_plugin(
+        &mut self,
+        tracks: Vec<Track>,
+        plugin_id: String,
+        provider_id: String,
+        quality: String,
+        cx: &mut Context<Self>,
+    ) {
+        if plugin_id == "__youtube__" {
+            for t in tracks {
+                if !t.video_id.contains(':') {
+                    self.download(t, cx);
+                }
+            }
+            return;
+        }
+        let Some(rt) = self.plugins.iter().find(|p| p.manifest.id == plugin_id).map(|p| p.runtime.clone()) else {
+            self.toast_error("Plugin is not loaded");
+            return;
+        };
+        let folder = self
+            .settings
+            .downloads
+            .folder
+            .clone()
+            .map(std::path::PathBuf::from)
+            .unwrap_or_else(storage::default_download_dir);
+        let embed_metadata = self.settings.downloads.embed_artwork;
+        let embed_lyrics = self.settings.downloads.embed_lyrics;
+        let yt = self.yt.clone();
+        let db = self.db.clone();
+        let lyric_sources = self.settings.lyrics.enabled_sources();
+
+        let tracks_retry = tracks.clone();
+        let qual_retry = quality.clone();
+        let mut jobs = Vec::new();
+        for track in tracks {
+            if track.local_path.is_some() {
+                continue;
+            }
+            let id = track.video_id.clone();
+            self.downloads.insert(id.clone(), DownloadState::Running(0.25));
+            let meta = self.plugin_tracks.get(&id).map(|(_, m)| m.clone());
+            let (source_provider, raw_track_id, isrc, album_artist, release_date, extra) =
+                if let Some(m) = meta {
+                    (m.provider_id, m.id, m.isrc, m.album_artist, m.release_date, m.extra)
+                } else {
+                    (
+                        String::new(),
+                        String::new(),
+                        String::new(),
+                        String::new(),
+                        String::new(),
+                        serde_json::json!({
+                            "spotify_id": track.video_id.strip_prefix("spotify:").unwrap_or("")
+                        }),
+                    )
+                };
+            let req = providers::plugins::PluginDownloadRequest {
+                provider_id: provider_id.clone(),
+                quality: quality.clone(),
+                output_dir: folder.clone(),
+                embed_metadata,
+                embed_lyrics,
+                track_id: raw_track_id,
+                title: track.title.clone(),
+                artist: track.artist_line(),
+                album: track.album.as_ref().map(|a| a.name.clone()).unwrap_or_default(),
+                album_artist,
+                cover_url: track.thumbnail.clone().unwrap_or_default(),
+                duration_ms: track.duration_sec.unwrap_or(0) as i64 * 1000,
+                track_number: track.index.unwrap_or(0) as i64,
+                release_date,
+                isrc,
+                source_provider,
+                item_id: id.clone(),
+                extra,
+            };
+            jobs.push((id, req));
+        }
+
+        if jobs.is_empty() {
+            self.toast("Nothing to download");
+            return;
+        }
+        let count = jobs.len();
+        self.toast(format!("Downloading {count} {} via {provider_id}…", if count == 1 { "track" } else { "tracks" }));
+        cx.notify();
+
+        self.bg(
+            cx,
+            move || -> Vec<(String, Result<()>)> {
+                fn main_artist_only(raw: &str) -> String {
+                    let s = raw.trim();
+                    for sep in [",", " & ", " feat. ", " ft. ", " featuring ", " with ", " / ", ";"] {
+                        if let Some((first, _)) = s.split_once(sep) {
+                            let f = first.trim();
+                            if !f.is_empty() {
+                                return f.to_string();
+                            }
+                        }
+                    }
+                    s.to_string()
+                }
+
+                let mut results = Vec::with_capacity(jobs.len());
+                for (id, req) in jobs {
+                    let res = (|| -> Result<()> {
+                        let outcome = rt.download(&req)?;
+                        let main_artist = main_artist_only(&req.artist);
+                        let lyrics = {
+                            let q = providers::lyrics::LyricsTrack {
+                                video_id: id.clone(),
+                                title: req.title.clone(),
+                                artist: main_artist.clone(),
+                                duration_ms: req.duration_ms.max(0) as u64,
+                                album: (!req.album.is_empty()).then(|| req.album.clone()),
+                            };
+                            providers::lyrics::lookup(yt.clone(), &q, &lyric_sources, true, |_, _| {})
+                                .map(|r| r.to_lrc())
+                        };
+                        if let Some(lrc) = &lyrics {
+                            let _ = std::fs::write(outcome.file_path.with_extension("lrc"), lrc);
+                        }
+                        let year = req.release_date.get(..4).and_then(|y| y.parse::<u32>().ok());
+                        let meta = providers::download::DownloadMeta {
+                            video_id: id.clone(),
+                            title: req.title.clone(),
+                            artist: main_artist.clone(),
+                            album: (!req.album.is_empty()).then(|| req.album.clone()),
+                            album_artist: Some(main_artist),
+                            track_no: (req.track_number > 0).then(|| req.track_number as u32),
+                            year,
+                            artwork_url: (!req.cover_url.is_empty()).then(|| req.cover_url.clone()),
+                            lyrics,
+                        };
+                        if let Err(e) = providers::download::tag_file(&outcome.file_path, &meta) {
+                            log::warn!("Plugin tag_file failed: {e:#}");
+                        }
+                        let file = providers::local::read_file(
+                            &outcome.file_path,
+                            &storage::cache_dir().join("artwork"),
+                        )
+                        .context("reading downloaded file")?;
+                        db.upsert_local(&local_row(providers::local::ScannedFile {
+                            source_id: Some(id.clone()),
+                            ..file
+                        }))?;
+                        Ok(())
+                    })();
+                    results.push((id, res));
+                }
+                results
+            },
+            move |this, results, cx| {
+                let mut ok_count = 0usize;
+                let mut last_err = None;
+                let mut verify_req: Option<providers::plugins::VerificationRequired> = None;
+                for (id, res) in results {
+                    match res {
+                        Ok(()) => {
+                            this.downloads.insert(id, DownloadState::Done);
+                            ok_count += 1;
+                        }
+                        Err(e) => {
+                            this.downloads.insert(id, DownloadState::Failed);
+                            if verify_req.is_none() {
+                                if let Some(v) = e.downcast_ref::<providers::plugins::VerificationRequired>() {
+                                    verify_req = Some(v.clone());
+                                    continue;
+                                }
+                            }
+                            last_err = Some(format!("{e:#}"));
+                        }
+                    }
+                }
+                this.pages.retain(|k, _| !k.contains("Downloads") && !k.contains("Local"));
+                this.refresh_plugin_downloaded(cx);
+                if let Some(v) = verify_req {
+                    if !v.auth_url.is_empty() {
+                        let _ = open::that(&v.auth_url);
+                    }
+                    this.dialog = Some(crate::views::dialogs::DialogRequest::PluginVerify {
+                        plugin_id: v.plugin_id,
+                        provider_id: v.provider_id,
+                        auth_url: v.auth_url,
+                        tracks: tracks_retry,
+                        quality: qual_retry,
+                    });
+                } else if let Some(err) = last_err {
+                    this.toast_error(format!("Plugin download failed: {err}"));
+                } else if ok_count > 0 {
+                    this.toast(format!("Downloaded {ok_count} {}", if ok_count == 1 { "track" } else { "tracks" }));
+                }
+                cx.notify();
+            },
+        );
+    }
+
+    pub fn refresh_plugin_downloaded(&mut self, cx: &mut Context<Self>) {
+        let db = self.db.clone();
+        self.bg(
+            cx,
+            move || -> Result<Vec<Track>> {
+                let rows = db.downloads()?;
+                Ok(rows
+                    .into_iter()
+                    .filter(|r| r.source_id.as_deref().is_some_and(|s| s.starts_with("plugin:")))
+                    .map(|r| r.to_track())
+                    .collect())
+            },
+            |this, res, cx| {
+                if let Ok(tracks) = res {
+                    this.plugin_downloaded = tracks;
+                    cx.notify();
+                }
+            },
+        );
+    }
 }
 
 /// The browser extension's files, built into the app so it can always hand them out.

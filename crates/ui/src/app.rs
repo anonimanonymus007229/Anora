@@ -41,6 +41,8 @@ pub enum Scope {
     Videos,
     /// A pluggable module, by its URL key.
     Module(String),
+    /// An external plugin provider, by (plugin_id, provider_id).
+    Plugin(String, String),
 }
 
 impl Scope {
@@ -53,6 +55,13 @@ impl Scope {
             Scope::Playlists => "Playlists".into(),
             Scope::Videos => "Videos".into(),
             Scope::Module(url) => app.manifests.get(url).map(|m| m.display_name().to_string()).unwrap_or_else(|| "Module".into()),
+            Scope::Plugin(plugin_id, provider_id) => app
+                .plugins
+                .iter()
+                .find(|p| p.manifest.id == *plugin_id)
+                .and_then(|p| p.providers.iter().find(|pr| pr.id == *provider_id))
+                .map(|pr| pr.label().to_string())
+                .unwrap_or_else(|| provider_id.clone()),
         }
     }
 
@@ -80,6 +89,10 @@ pub enum Page {
     Playlist(PlaylistPage),
     Search(SearchResults),
     ModuleSearch(Vec<ModuleTrack>),
+    PluginSearch {
+        plugin_id: String,
+        tracks: Vec<providers::plugins::PluginTrack>,
+    },
     /// Local files, downloads and history: a plain track list.
     Tracks { title: String, tracks: Vec<Track> },
     SpotifyHome(Vec<SpotifyPlaylist>),
@@ -111,6 +124,20 @@ pub enum LyricsState {
     /// Asking; with each source's progress for the picker.
     Loading,
     Ready(Option<providers::lyrics::LyricsResult>),
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum PluginTab {
+    #[default]
+    Providers,
+    Downloaded,
+}
+
+#[derive(Clone)]
+pub struct LoadedPlugin {
+    pub runtime: Arc<providers::plugins::PluginRuntime>,
+    pub manifest: providers::plugins::PluginManifest,
+    pub providers: Vec<providers::plugins::PluginProvider>,
 }
 
 #[derive(Clone, Debug)]
@@ -210,6 +237,18 @@ pub struct Anora {
     pub manifests: HashMap<String, Manifest>,
     /// Module tracks by the queue id they play under (`module:<n>`).
     pub module_tracks: HashMap<String, (ModuleEntry, ModuleTrack)>,
+    pub plugins: Vec<LoadedPlugin>,
+    pub plugin_errors: Vec<(String, String)>,
+    /// Plugin tracks by the queue id they play under (`plugin:<plugin_id>:<provider>:<id>`).
+    pub plugin_tracks: HashMap<String, (String, providers::plugins::PluginTrack)>,
+    pub plugin_search_provider: Option<(String, String)>,
+    pub plugin_search_results: Option<(String, Vec<providers::plugins::PluginTrack>)>,
+    pub plugin_searching: bool,
+    pub plugin_dl_provider: Option<(String, String)>,
+    pub plugin_dl_quality: Option<String>,
+    pub search_provider_menu: bool,
+    pub plugin_tab: PluginTab,
+    pub plugin_downloaded: Vec<Track>,
     pub devices: Vec<String>,
     pub toasts: Vec<(bool, String)>,
     /// A newer release, offered bottom left.
@@ -332,6 +371,10 @@ impl Anora {
         for (key, placeholder) in [
             ("library_folder", "Add a folder path, e.g. C:\\Users\\you\\Music"),
             ("download_folder", "Download folder"),
+            ("plugin_file", "Path to extension file (.anp), e.g. C:\\path\\to\\extension.anp"),
+            ("plugin_config_dir", "Plugin extensions/config folder"),
+            ("plugin_search", "Search with selected plugin provider…"),
+            ("plugin_grant", "Paste verification grant or callback URL"),
             ("module_url", "Module URL"),
             ("cookie", "Cookie header from a signed-in music.youtube.com tab"),
             ("listenbrainz", "ListenBrainz user token"),
@@ -349,6 +392,13 @@ impl Anora {
             ("settings_search", "Search settings"),
         ] {
             let input = cx.new(|cx| InputState::new(window, cx).placeholder(placeholder));
+            if key == "plugin_search" {
+                subs.push(cx.subscribe_in(&input, window, move |this: &mut Anora, _, ev: &InputEvent, _, cx| {
+                    if matches!(ev, InputEvent::PressEnter { .. }) {
+                        this.search_plugin(cx);
+                    }
+                }));
+            }
             if key == "list_search" || key == "settings_search" {
                 // The list filters as you type.
                 let list = key == "list_search";
@@ -434,6 +484,17 @@ impl Anora {
             modules,
             manifests: HashMap::new(),
             module_tracks: HashMap::new(),
+            plugins: Vec::new(),
+            plugin_errors: Vec::new(),
+            plugin_tracks: HashMap::new(),
+            plugin_search_provider: None,
+            plugin_search_results: None,
+            plugin_searching: false,
+            plugin_dl_provider: None,
+            plugin_dl_quality: None,
+            search_provider_menu: false,
+            plugin_tab: PluginTab::Providers,
+            plugin_downloaded: Vec::new(),
             devices: audio::output_devices(),
             toasts: Vec::new(),
             update: None,
@@ -496,6 +557,7 @@ impl Anora {
         }
         app.start_bridge();
         app.connect_accounts(cx);
+        app.load_plugins(cx);
         // `ANORA_DEV_ROUTE=spotify:<playlist id>` opens that Spotify playlist.
         // Then, every 2 s, scrolls the page down by a screen, to watch long lists.
         if let Some(id) = std::env::var("ANORA_DEV_ROUTE").ok().and_then(|r| r.strip_prefix("spotify:").map(String::from)) {
@@ -1130,7 +1192,7 @@ impl Anora {
     /// Loads what `route` shows into the page cache, unless it is cached.
     pub fn load_route(&mut self, route: Route, cx: &mut Context<Self>) {
         let key = page_key(&route, &self.scope);
-        if matches!(route, Route::Settings | Route::SettingsPage { .. } | Route::Debug) || self.pages.contains_key(&key) {
+        if matches!(route, Route::Settings | Route::SettingsPage { .. } | Route::Debug | Route::Extension { .. }) || self.pages.contains_key(&key) {
             return;
         }
         self.pages.insert(key.clone(), Page::Loading);
@@ -1152,6 +1214,22 @@ impl Anora {
                             let entry = entry.ok_or_else(|| anyhow::anyhow!("That module was removed"))?;
                             let tracks = providers::modules::Module::connect(entry)?.search(&query)?;
                             Ok(Page::ModuleSearch(tracks))
+                        },
+                        finish,
+                    )
+                }
+                Scope::Plugin(plugin_id, provider_id) => {
+                    let rt = self
+                        .plugins
+                        .iter()
+                        .find(|p| p.manifest.id == plugin_id)
+                        .map(|p| p.runtime.clone());
+                    self.bg(
+                        cx,
+                        move || {
+                            let rt = rt.ok_or_else(|| anyhow::anyhow!("Plugin is not loaded"))?;
+                            let tracks = rt.search(&provider_id, &query, 25)?;
+                            Ok(Page::PluginSearch { plugin_id, tracks })
                         },
                         finish,
                     )
@@ -1224,7 +1302,7 @@ impl Anora {
             }
             Route::Spotify => self.load_spotify_home(cx),
             Route::SpotifyPlaylist { id } => self.load_spotify_playlist(id, cx),
-            Route::Settings | Route::SettingsPage { .. } | Route::Debug => {}
+            Route::Settings | Route::SettingsPage { .. } | Route::Debug | Route::Extension { .. } => {}
         }
     }
 

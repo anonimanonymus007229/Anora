@@ -236,9 +236,13 @@ pub fn track_menu(menu: PopupMenu, track: &Track, app: WeakEntity<Anora>, cx: &A
             let _ = e.update(cx, |this, cx| f(this, t, cx));
         })
     };
-    let mut m = menu
-        .item(item("Play Next", "list-start", track, |a, t, cx| a.play_next(t, cx)))
-        .item(item("Add to Queue", "list-end", track, |a, t, cx| a.add_to_queue(t, cx)));
+    let is_plugin_unplayed = track.video_id.starts_with("plugin:") && track.local_path.is_none() && !downloaded;
+    let mut m = menu;
+    if !is_plugin_unplayed {
+        m = m
+            .item(item("Play Next", "list-start", track, |a, t, cx| a.play_next(t, cx)))
+            .item(item("Add to Queue", "list-end", track, |a, t, cx| a.add_to_queue(t, cx)));
+    }
     if is_yt {
         m = m.item(item("Start Station", "radio", track, |a, t, cx| a.start_radio(t, cx))).separator().item(item(
             if liked { "Undo Favourite" } else { "Favourite" },
@@ -252,10 +256,15 @@ pub fn track_menu(menu: PopupMenu, track: &Track, app: WeakEntity<Anora>, cx: &A
         m = m.item(if downloaded {
             item("Remove Download", "trash", track, |a, t, cx| a.remove_download(&t, cx))
         } else {
-            item("Download", "download", track, |a, t, cx| a.download(t, cx))
+            item("Download (YouTube)", "download", track, |a, t, cx| a.download(t, cx))
         });
     } else if track.local_path.is_some() && downloaded {
         m = m.separator().item(item("Remove Download", "trash", track, |a, t, cx| a.remove_download(&t, cx)));
+    }
+    if track.local_path.is_none() && !downloaded && !a.plugins.is_empty() {
+        m = m.item(item("Download with Plugin…", "download", track, |a, t, cx| {
+            a.open_plugin_download(vec![t], cx)
+        }));
     }
     // Anora playlists take any song: YouTube Music, Spotify matches, downloads, files.
     if !track.video_id.starts_with("spotify:") {
@@ -407,12 +416,19 @@ pub fn track_row(app: &mut Anora, ctx: &RowContext, i: usize, cx: &mut Context<A
             let t = t.clone();
             cx.listener(move |this, ev: &MouseDownEvent, _, _| this.press_song(t.clone(), ev.position))
         })
-        .on_click(cx.listener(move |this, ev: &ClickEvent, _, cx| {
-            if unavailable || this.take_drag_click() {
-                return;
+        .on_click(cx.listener({
+            let t_click = t.clone();
+            move |this, ev: &ClickEvent, _, cx| {
+                if unavailable || this.take_drag_click() {
+                    return;
+                }
+                let _ = ev;
+                if t_click.video_id.starts_with("plugin:") && t_click.local_path.is_none() && this.db.downloaded_path(&t_click.video_id).is_none() {
+                    this.open_plugin_download(vec![t_click.clone()], cx);
+                } else {
+                    this.play_list(&tracks, i, source.clone(), cx);
+                }
             }
-            let _ = ev;
-            this.play_list(&tracks, i, source.clone(), cx);
         }))
         .context_menu({
             let t = t.clone();

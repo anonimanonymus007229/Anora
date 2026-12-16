@@ -113,8 +113,19 @@ fn resolve_youtube(yt: &YouTube, db: &Database, modules: &[ModuleEntry], track: 
             });
         }
     }
-    let song = song_for_video(yt, db, track);
-    let playing = song.as_ref().unwrap_or(track);
+    let search_yt = if track.video_id.starts_with("plugin:") {
+        let q = format!("{} {}", track.title, track.artist_line());
+        let res = yt.search(&q, Some(providers::youtube::SearchFilter::Songs))?;
+        res.songs
+            .into_iter()
+            .chain(res.top)
+            .find_map(|item| item.as_track())
+            .ok_or_else(|| anyhow::anyhow!("Could not find “{}” on YouTube Music", track.title))?
+    } else {
+        track.clone()
+    };
+    let song = song_for_video(yt, db, &search_yt);
+    let playing = song.as_ref().unwrap_or(&search_yt);
     let s = match yt.resolve_stream(&playing.video_id) {
         Ok(s) => s,
         Err(e) if e.downcast_ref::<providers::youtube::player::Unplayable>().is_some_and(|u| u.age_gated) => {

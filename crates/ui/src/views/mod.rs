@@ -15,6 +15,7 @@ pub mod title_bar;
 pub mod hosts;
 pub mod shelf;
 pub mod lyrics;
+pub mod plugins;
 pub mod transport;
 pub mod widgets;
 pub mod scrollbar;

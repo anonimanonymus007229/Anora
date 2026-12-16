@@ -12,6 +12,7 @@ pub mod local;
 pub mod lyrics;
 pub mod matcher;
 pub mod modules;
+pub mod plugins;
 pub mod scrobble;
 pub mod spotify;
 pub mod youtube;

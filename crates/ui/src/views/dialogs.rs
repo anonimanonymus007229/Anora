@@ -24,6 +24,16 @@ pub enum DialogRequest {
     Pipeline,
     /// The browser extension asks to pair: allow or refuse.
     PairExtension(String),
+    /// Download one or more tracks (song, album, playlist) via loaded plugins.
+    PluginDownload(Vec<Track>),
+    /// Browser verification required for a plugin provider.
+    PluginVerify {
+        plugin_id: String,
+        provider_id: String,
+        auth_url: String,
+        tracks: Vec<Track>,
+        quality: String,
+    },
 }
 
 fn row(label: &str, value: String, p: &crate::theme::Palette) -> Div {
@@ -304,6 +314,331 @@ impl Anora {
                             .child(div().w(px(100.0)).ty(ty::BODY_EMPHASIZED).child(k))
                             .child(div().flex_1().ty(ty::BODY).text_color(p.secondary).child(v))
                     })))
+                });
+            }
+            DialogRequest::PluginDownload(tracks) => {
+                window.open_dialog(cx, move |dialog, _, cx| {
+                    let Some(app) = weak.upgrade() else { return dialog };
+                    let a = app.read(cx);
+                    let p = a.palette;
+                    let selected = a.plugin_dl_provider.clone().unwrap_or_default();
+                    let download_exts: Vec<(String, providers::plugins::PluginProvider)> = a
+                        .plugins
+                        .iter()
+                        .flat_map(|pl| {
+                            pl.providers
+                                .iter()
+                                .filter(|pr| pr.enabled && pr.has_download)
+                                .map(|pr| (pl.manifest.id.clone(), pr.clone()))
+                        })
+                        .collect();
+                    let all_yt = !tracks.is_empty() && tracks.iter().all(|t| !t.video_id.contains(':'));
+
+                    let subtitle = if tracks.len() == 1 {
+                        format!("{} — {}", tracks[0].title, tracks[0].artist_line())
+                    } else {
+                        format!("{} tracks", tracks.len())
+                    };
+
+                    let mut provider_buttons: Vec<AnyElement> = download_exts
+                        .iter()
+                        .enumerate()
+                        .map(|(i, (pl_id, pr))| {
+                            let active = selected == (pl_id.clone(), pr.id.clone());
+                            let pl_id = pl_id.clone();
+                            let pid = pr.id.clone();
+                            let first_q = pr.quality_options.first().map(|q| q.id.clone());
+                            let healthy = pr.error_message.is_empty();
+                            let dot_color = if healthy {
+                                hsla(142.0 / 360.0, 0.71, 0.45, 1.0)
+                            } else {
+                                hsla(0.0, 0.75, 0.55, 1.0)
+                            };
+                            let label = pr.label().to_string();
+                            let w = weak.clone();
+                            div()
+                                .id(("pdl-prov", i))
+                                .flex()
+                                .items_center()
+                                .gap(px(7.0))
+                                .px(px(12.0))
+                                .py(px(7.0))
+                                .rounded(px(8.0))
+                                .cursor_pointer()
+                                .ty(ty::BODY_EMPHASIZED)
+                                .when(active, |d| d.bg(p.key_bg).text_color(gpui_kit::white()))
+                                .when(!active, |d| d.bg(p.quinary).text_color(p.primary).hover(move |d| d.bg(p.hover)))
+                                .child(div().size(px(7.0)).rounded_full().bg(dot_color))
+                                .child(label)
+                                .on_click(move |_, _, cx| {
+                                    let pl_id = pl_id.clone();
+                                    let pid = pid.clone();
+                                    let first_q = first_q.clone();
+                                    let _ = w.update(cx, |this, cx| {
+                                        this.plugin_dl_provider = Some((pl_id, pid));
+                                        this.plugin_dl_quality = first_q;
+                                        cx.notify();
+                                    });
+                                })
+                                .into_any_element()
+                        })
+                        .collect();
+
+                    if all_yt {
+                        let active = selected.0 == "__youtube__";
+                        let w = weak.clone();
+                        provider_buttons.push(
+                            div()
+                                .id("pdl-prov-yt")
+                                .flex()
+                                .items_center()
+                                .gap(px(7.0))
+                                .px(px(12.0))
+                                .py(px(7.0))
+                                .rounded(px(8.0))
+                                .cursor_pointer()
+                                .ty(ty::BODY_EMPHASIZED)
+                                .when(active, |d| d.bg(p.key_bg).text_color(gpui_kit::white()))
+                                .when(!active, |d| d.bg(p.quinary).text_color(p.primary).hover(move |d| d.bg(p.hover)))
+                                .child(div().size(px(7.0)).rounded_full().bg(hsla(142.0 / 360.0, 0.71, 0.45, 1.0)))
+                                .child("YouTube Music (Built-in)")
+                                .on_click(move |_, _, cx| {
+                                    let _ = w.update(cx, |this, cx| {
+                                        this.plugin_dl_provider = Some(("__youtube__".into(), "__youtube__".into()));
+                                        this.plugin_dl_quality = Some("best".into());
+                                        cx.notify();
+                                    });
+                                })
+                                .into_any_element(),
+                        );
+                    }
+
+                    let qualities: Vec<(String, String, String)> = if selected.0 == "__youtube__" {
+                        vec![("best".into(), "Best Audio".into(), "Opus/M4A audio direct from YouTube".into())]
+                    } else {
+                        download_exts
+                            .iter()
+                            .find(|(pl_id, pr)| pl_id == &selected.0 && pr.id == selected.1)
+                            .map(|(_, pr)| {
+                                pr.quality_options
+                                    .iter()
+                                    .map(|q| (q.id.clone(), q.label.clone(), q.description.clone()))
+                                    .collect()
+                            })
+                            .unwrap_or_default()
+                    };
+
+                    let quality_rows: Vec<AnyElement> = qualities
+                        .into_iter()
+                        .enumerate()
+                        .map(|(i, (qid, qlabel, qdesc))| {
+                            let w_go = weak.clone();
+                            let tracks_go = tracks.clone();
+                            let pl_go = selected.0.clone();
+                            let prov_go = selected.1.clone();
+                            div()
+                                .id(("pdl-qual", i))
+                                .flex()
+                                .items_center()
+                                .justify_between()
+                                .gap(px(12.0))
+                                .px(px(14.0))
+                                .py(px(10.0))
+                                .rounded(px(10.0))
+                                .border_1()
+                                .border_color(p.divider)
+                                .bg(p.quinary)
+                                .cursor_pointer()
+                                .hover(move |d| d.bg(p.hover))
+                                .child(
+                                    div()
+                                        .flex()
+                                        .items_center()
+                                        .gap(px(12.0))
+                                        .min_w_0()
+                                        .flex_1()
+                                        .child(svg_icon("music", 16.0, p.secondary))
+                                        .child(
+                                            div()
+                                                .flex()
+                                                .flex_col()
+                                                .gap(px(2.0))
+                                                .min_w_0()
+                                                .child(div().ty(ty::BODY_EMPHASIZED).text_color(p.primary).child(qlabel))
+                                                .when(!qdesc.is_empty(), |d| {
+                                                    d.child(div().ty(ty::CALLOUT).text_color(p.secondary).child(qdesc))
+                                                }),
+                                        ),
+                                )
+                                .child(svg_icon("chevron-right", 14.0, p.secondary))
+                                .on_click(move |_, window, cx| {
+                                    let tracks_go = tracks_go.clone();
+                                    let pl_go = pl_go.clone();
+                                    let prov_go = prov_go.clone();
+                                    let qid = qid.clone();
+                                    let _ = w_go.update(cx, |this, cx| {
+                                        this.download_with_plugin(tracks_go, pl_go, prov_go, qid, cx);
+                                    });
+                                    window.close_dialog(cx);
+                                })
+                                .into_any_element()
+                        })
+                        .collect();
+
+                    dialog
+                        .title(subtitle)
+                        .w(px(520.0))
+                        .child(
+                            div()
+                                .flex()
+                                .flex_col()
+                                .gap(px(14.0))
+                                .child(
+                                    div()
+                                        .flex()
+                                        .flex_col()
+                                        .gap(px(8.0))
+                                        .child(div().ty(ty::BODY_EMPHASIZED).text_color(p.primary).child("Download From"))
+                                        .child(div().flex().flex_wrap().gap(px(8.0)).children(provider_buttons)),
+                                )
+                                .child(
+                                    div()
+                                        .flex()
+                                        .flex_col()
+                                        .gap(px(8.0))
+                                        .child(div().ty(ty::BODY_EMPHASIZED).text_color(p.primary).child("Select Quality"))
+                                        .child(div().flex().flex_col().gap(px(6.0)).children(quality_rows)),
+                                ),
+                        )
+                });
+            }
+            DialogRequest::PluginVerify {
+                plugin_id,
+                provider_id,
+                auth_url,
+                tracks,
+                quality,
+            } => {
+                window.open_dialog(cx, move |dialog, _, cx| {
+                    let Some(app) = weak.upgrade() else { return dialog };
+                    let a = app.read(cx);
+                    let p = a.palette;
+                    let grant_field = a.field("plugin_grant", 460.0);
+                    let url_open = auth_url.clone();
+                    let w_verify = weak.clone();
+                    let w_retry = weak.clone();
+                    let pl1 = plugin_id.clone();
+                    let pl2 = plugin_id.clone();
+                    let pid1 = provider_id.clone();
+                    let pid2 = provider_id.clone();
+                    let t1 = tracks.clone();
+                    let t2 = tracks.clone();
+                    let q1 = quality.clone();
+                    let q2 = quality.clone();
+                    dialog
+                        .title(format!("Verification Required ({provider_id})"))
+                        .w(px(520.0))
+                        .child(
+                            div()
+                                .flex()
+                                .flex_col()
+                                .gap(px(12.0))
+                                .child(div().ty(ty::BODY_TALL).text_color(p.secondary).child(
+                                    "Your browser was opened to the verification page. Complete the check there, then paste the callback URL or grant code below and click Verify & Download.",
+                                ))
+                                .when(!auth_url.is_empty(), |d| {
+                                    d.child(
+                                        div()
+                                            .id("pv-open-url")
+                                            .px(px(12.0))
+                                            .py(px(8.0))
+                                            .rounded(px(8.0))
+                                            .bg(p.quinary)
+                                            .border_1()
+                                            .border_color(p.divider)
+                                            .cursor_pointer()
+                                            .hover(move |d| d.bg(p.hover))
+                                            .ty(ty::CALLOUT)
+                                            .text_color(p.key)
+                                            .child(format!("Open in Browser: {auth_url}"))
+                                            .on_click(move |_, _, _| {
+                                                let _ = open::that(&url_open);
+                                            }),
+                                    )
+                                })
+                                .child(grant_field)
+                                .child(
+                                    div()
+                                        .flex()
+                                        .justify_end()
+                                        .gap(px(8.0))
+                                        .child(
+                                            div()
+                                                .id("pv-retry")
+                                                .px(px(14.0))
+                                                .h(px(30.0))
+                                                .flex()
+                                                .items_center()
+                                                .rounded(px(1000.0))
+                                                .bg(p.quinary)
+                                                .text_color(p.primary)
+                                                .cursor_pointer()
+                                                .child(if tracks.is_empty() { "Retry Search" } else { "Retry Download" })
+                                                .on_click(move |_, window, cx| {
+                                                    let pl2 = pl2.clone();
+                                                    let pid2 = pid2.clone();
+                                                    let t2 = t2.clone();
+                                                    let q2 = q2.clone();
+                                                    let _ = w_retry.update(cx, |this, cx| {
+                                                        if t2.is_empty() {
+                                                            this.search_plugin(cx);
+                                                        } else {
+                                                            this.download_with_plugin(t2, pl2, pid2, q2, cx);
+                                                        }
+                                                    });
+                                                    window.close_dialog(cx);
+                                                }),
+                                        )
+                                        .child(
+                                            div()
+                                                .id("pv-submit")
+                                                .px(px(16.0))
+                                                .h(px(30.0))
+                                                .flex()
+                                                .items_center()
+                                                .rounded(px(1000.0))
+                                                .bg(p.key_bg)
+                                                .text_color(gpui_kit::white())
+                                                .cursor_pointer()
+                                                .child(if tracks.is_empty() { "Verify & Search" } else { "Verify & Download" })
+                                                .on_click(move |_, window, cx| {
+                                                    let pl1 = pl1.clone();
+                                                    let pid1 = pid1.clone();
+                                                    let t1 = t1.clone();
+                                                    let q1 = q1.clone();
+                                                    let _ = w_verify.update(cx, |this, cx| {
+                                                        let grant = this.field_value("plugin_grant", cx);
+                                                        if let Some(rt) = this.plugins.iter().find(|p| p.manifest.id == pl1).map(|p| p.runtime.clone()) {
+                                                            match rt.complete_verification(&pid1, &grant) {
+                                                                Ok(()) => {
+                                                                    this.clear_field("plugin_grant", window, cx);
+                                                                    if t1.is_empty() {
+                                                                        this.search_plugin(cx);
+                                                                    } else {
+                                                                        this.download_with_plugin(t1, pl1, pid1, q1, cx);
+                                                                    }
+                                                                }
+                                                                Err(e) => {
+                                                                    this.toast_error(format!("Verification failed: {e:#}"));
+                                                                }
+                                                            }
+                                                        }
+                                                    });
+                                                    window.close_dialog(cx);
+                                                }),
+                                        ),
+                                ),
+                        )
                 });
             }
         }
