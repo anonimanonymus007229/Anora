@@ -996,7 +996,8 @@ impl Anora {
         self.plugin_errors.clear();
         self.refresh_plugin_downloaded(cx);
 
-        let paths = self.settings.plugins.plugin_paths.clone();
+        let disabled = self.settings.plugins.disabled.clone();
+        let paths: Vec<String> = self.settings.plugins.plugin_paths.iter().filter(|p| !disabled.contains(p)).cloned().collect();
         if paths.is_empty() {
             cx.notify();
             return;
@@ -1042,6 +1043,10 @@ impl Anora {
                 (loaded, errors)
             },
             |this, (loaded, errors), cx| {
+                let names: Vec<(String, String)> = loaded.iter().map(|pl| (pl.runtime.path.to_string_lossy().into_owned(), pl.manifest.name.clone())).collect();
+                if names.iter().any(|(path, name)| this.settings.plugins.names.get(path) != Some(name)) {
+                    this.update_settings(cx, |s| s.plugins.names.extend(names));
+                }
                 this.plugins = loaded;
                 this.plugin_errors = errors;
                 if this.plugin_search_provider.is_none() {
@@ -1120,22 +1125,41 @@ impl Anora {
         if p.starts_with(&installed_dir) {
             let _ = std::fs::remove_file(&p);
         }
-        self.update_settings(cx, |s| s.plugins.plugin_paths.retain(|x| x != &path));
+        self.update_settings(cx, |s| {
+            s.plugins.plugin_paths.retain(|x| x != &path);
+            s.plugins.disabled.retain(|x| x != &path);
+            s.plugins.names.remove(&path);
+        });
         self.load_plugins(cx);
         self.toast("Extension removed");
     }
 
-    pub fn save_plugin_config_dir(&mut self, plugin_id: String, _window: &mut Window, cx: &mut Context<Self>) {
-        let dir = self.field_value("plugin_config_dir", cx);
-        if dir.is_empty() {
-            self.toast_error("Enter a folder path");
-            return;
-        }
+    /// Turns an extension on or off without removing it.
+    pub fn set_plugin_enabled(&mut self, path: String, on: bool, cx: &mut Context<Self>) {
         self.update_settings(cx, |s| {
-            s.plugins.config_dirs.insert(plugin_id, dir);
+            s.plugins.disabled.retain(|x| x != &path);
+            if !on {
+                s.plugins.disabled.push(path);
+            }
         });
         self.load_plugins(cx);
-        self.toast("Reloading plugin…");
+    }
+
+    /// Picks the folder an extension reads its own files from, then reloads it.
+    pub fn choose_plugin_config_dir(&mut self, plugin_id: String, cx: &mut Context<Self>) {
+        let picked = cx.prompt_for_paths(PathPromptOptions { files: false, directories: true, multiple: false, prompt: Some("Choose Folder".into()) });
+        cx.spawn(async move |this, cx| {
+            let Ok(Ok(Some(paths))) = picked.await else { return };
+            let Some(dir) = paths.into_iter().find(|p| p.is_dir()) else { return };
+            let _ = this.update(cx, |this, cx| {
+                this.update_settings(cx, |s| {
+                    s.plugins.config_dirs.insert(plugin_id, dir.to_string_lossy().into_owned());
+                });
+                this.load_plugins(cx);
+                this.toast("Reloading extension…");
+            });
+        })
+        .detach();
     }
 
     pub fn set_plugin_provider_enabled(&mut self, plugin_id: String, provider_id: String, enabled: bool, cx: &mut Context<Self>) {

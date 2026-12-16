@@ -546,6 +546,10 @@ pub struct DesktopSettings {
 pub struct PluginsSettings {
     pub plugin_paths: Vec<String>,
     pub config_dirs: std::collections::BTreeMap<String, String>,
+    /// Extensions (by path) turned off: kept, but not started.
+    pub disabled: Vec<String>,
+    /// Each extension's name (by path), to show it while it's off.
+    pub names: std::collections::BTreeMap<String, String>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]

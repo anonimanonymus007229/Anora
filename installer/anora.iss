@@ -4,7 +4,7 @@
 ; Output: target\installer\Anora-Setup-<version>.exe
 
 #define AppName "Anora"
-#define AppVersion "1.6.0"
+#define AppVersion "1.6.1"
 #define AppExe "anora.exe"
 #define Root ".."
 
@@ -47,8 +47,6 @@ Name: "desktopicon"; Description: "{cm:CreateDesktopIcon}"; GroupDescription: "{
 
 [Files]
 Source: "{#Root}\target\release\{#AppExe}"; DestDir: "{app}"; Flags: ignoreversion
-; The bundled Internet Archive extension (an extension is its program, optionally behind an "ANP1" header).
-Source: "{#Root}\target\release\internet-archive.exe"; DestDir: "{app}\extensions"; DestName: "internet-archive.anp"; Flags: ignoreversion
 Source: "{#Root}\LICENSE"; DestDir: "{app}"; DestName: "LICENSE.txt"; Flags: ignoreversion
 Source: "{#Root}\README.md"; DestDir: "{app}"; Flags: ignoreversion
 ; The browser extension, to load unpacked for signing in from your browser.

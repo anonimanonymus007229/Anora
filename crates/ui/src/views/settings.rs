@@ -793,25 +793,62 @@ impl Anora {
 
     fn settings_extensions(&mut self, cx: &mut Context<Self>) -> Vec<AnyElement> {
         let p = self.palette;
-        let mut rows: Vec<AnyElement> = Vec::new();
-        for (i, pl) in self.plugins.clone().into_iter().enumerate() {
+        // Shared settings first: each extension's folder, then adding one.
+        let mut top: Vec<AnyElement> = Vec::new();
+        for (i, pl) in self.plugins.clone().into_iter().enumerate().filter(|(_, pl)| !pl.manifest.config_label.is_empty()) {
             let m = &pl.manifest;
             let pid = m.id.clone();
-            let ppath = pl.runtime.path.to_string_lossy().to_string();
-            let name = if m.version.is_empty() {
-                m.name.clone()
-            } else {
-                format!("{} {}", m.name, m.version)
+            let current = self.settings.plugins.config_dirs.get(&pid).cloned().filter(|d| !d.trim().is_empty()).unwrap_or_else(|| m.default_config_dir.clone());
+            let detail = match (m.config_hint.is_empty(), current.is_empty()) {
+                (_, false) => current,
+                (false, true) => m.config_hint.clone(),
+                (true, true) => "No folder chosen".into(),
             };
-            let detail = if m.author.is_empty() {
-                m.description.clone()
-            } else if m.description.is_empty() {
-                format!("Created by {}", m.author)
-            } else {
-                format!("Created by {} · {}", m.author, m.description)
+            top.push(row(
+                self,
+                &m.config_label,
+                &detail,
+                pill_button(("ext-cfg", i), Some("folder-open"), "Choose Folder…", false, self, move |a, _, cx| a.choose_plugin_config_dir(pid.clone(), cx), cx).into_any_element(),
+            ));
+        }
+        top.push(row(
+            self,
+            "Add an extension",
+            "Choose an Anora extension file (.anp). Anora copies it into its data folder so you can delete the original file afterwards.",
+            pill_button("ext-browse", Some("folder-open"), "Choose File (.anp)…", true, self, |a, _, cx| a.choose_plugin_file(cx), cx).into_any_element(),
+        ));
+
+        // Then every extension: on, off (not loaded, kept), or failed to load.
+        let mut installed: Vec<AnyElement> = Vec::new();
+        for (i, path) in self.settings.plugins.plugin_paths.clone().into_iter().enumerate() {
+            let loaded = self.plugins.iter().find(|pl| pl.runtime.path.to_string_lossy() == path.trim()).cloned();
+            let on = !self.settings.plugins.disabled.contains(&path);
+            let error = self.plugin_errors.iter().find(|(p, _)| *p == path).map(|(_, e)| e.clone());
+            let (name, detail, cta) = match &loaded {
+                Some(pl) => {
+                    let m = &pl.manifest;
+                    let name = if m.version.is_empty() { m.name.clone() } else { format!("{} {}", m.name, m.version) };
+                    let detail = match (m.author.is_empty(), m.description.is_empty()) {
+                        (true, _) => m.description.clone(),
+                        (false, true) => format!("Created by {}", m.author),
+                        (false, false) => format!("Created by {} · {}", m.author, m.description),
+                    };
+                    let cta = (!m.cta_label.is_empty() && !m.cta_url.is_empty()).then(|| (m.cta_label.clone(), m.cta_url.clone()));
+                    (name, detail, cta)
+                }
+                None => {
+                    let file = std::path::Path::new(&path).file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_else(|| path.clone());
+                    let name = self.settings.plugins.names.get(&path).cloned().unwrap_or(file);
+                    let detail = match (&error, on) {
+                        (Some(e), _) => format!("Couldn't load: {e}"),
+                        (None, false) => "Turned off".into(),
+                        (None, true) => "Loading…".into(),
+                    };
+                    (name, detail, None)
+                }
             };
-            let cta_url = m.cta_url.clone();
-            rows.push(row(
+            let (toggle_path, remove_path) = (path.clone(), path.clone());
+            installed.push(row(
                 self,
                 &name,
                 &detail,
@@ -819,90 +856,28 @@ impl Anora {
                     .flex()
                     .flex_wrap()
                     .items_center()
-                    .gap(px(8.0))
-                    .when(!m.cta_label.is_empty() && !m.cta_url.is_empty(), |d| {
-                        d.child(pill_button(
-                            ("ext-cta", i),
-                            Some("star"),
-                            m.cta_label.clone(),
-                            false,
-                            self,
-                            move |_, _, _| {
-                                let _ = open::that(&cta_url);
-                            },
-                            cx,
-                        ))
+                    .gap(px(10.0))
+                    .when_some(cta, |d, (label, url)| {
+                        d.child(pill_button(("ext-cta", i), Some("star"), label, false, self, move |_, _, _| {
+                            let _ = open::that(&url);
+                        }, cx))
                     })
+                    .child(switch(("ext-on", i), on, self, move |a, on, cx| a.set_plugin_enabled(toggle_path.clone(), on, cx), cx))
                     .child(
                         div()
                             .id(("ext-remove", i))
                             .cursor_pointer()
                             .child(svg_icon("trash", 14.0, p.secondary))
-                            .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
-                                this.remove_plugin_file(ppath.clone(), cx);
-                            })),
+                            .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| this.remove_plugin_file(remove_path.clone(), cx))),
                     )
                     .into_any_element(),
             ));
-            if !m.config_label.is_empty() {
-                let pid_cfg = pid.clone();
-                rows.push(row(
-                    self,
-                    &m.config_label,
-                    &m.config_hint,
-                    div()
-                        .flex()
-                        .flex_wrap()
-                        .items_center()
-                        .gap(px(6.0))
-                        .child(self.field("plugin_config_dir", 220.0))
-                        .child(pill_button(
-                            ("ext-cfg", i),
-                            Some("refresh-cw"),
-                            "Save & Reload",
-                            false,
-                            self,
-                            move |a, w, cx| a.save_plugin_config_dir(pid_cfg.clone(), w, cx),
-                            cx,
-                        ))
-                        .into_any_element(),
-                ));
-            }
         }
-        for (path, err) in &self.plugin_errors {
-            rows.push(row(
-                self,
-                "Extension error",
-                &format!("{path}: {err}"),
-                div().into_any_element(),
-            ));
+        let mut groups = vec![group(self, "Extensions", top)];
+        if !installed.is_empty() {
+            groups.push(group(self, "Installed", installed));
         }
-        // Extensions that come with Anora, offered until they're added.
-        let bundled = std::env::current_exe().ok().and_then(|exe| Some(exe.parent()?.join("extensions").join("internet-archive.anp"))).filter(|p| p.is_file());
-        if let Some(path) = bundled.filter(|_| !self.plugins.iter().any(|p| p.manifest.id == "internet-archive")) {
-            rows.push(row(
-                self,
-                "Internet Archive",
-                "Comes with Anora. Free music from archive.org: live concerts, old records and Creative Commons releases. Plays straight away, and downloads the original file, lossless when the uploader shared it that way.",
-                pill_button("ext-archive", Some("plus"), "Add", false, self, move |a, _, cx| a.install_plugin_file(path.clone(), cx), cx).into_any_element(),
-            ));
-        }
-        rows.push(row(
-            self,
-            "Add an extension",
-            "Choose an Anora extension file (.anp). Anora copies it into its data folder so you can delete the original file afterwards.",
-            pill_button(
-                "ext-browse",
-                Some("folder-open"),
-                "Choose File (.anp)…",
-                true,
-                self,
-                |a, _, cx| a.choose_plugin_file(cx),
-                cx,
-            )
-            .into_any_element(),
-        ));
-        vec![group(self, "Extensions", rows)]
+        groups
     }
 
     fn settings_scrobbling(&mut self, cx: &mut Context<Self>) -> Vec<AnyElement> {
@@ -1080,7 +1055,7 @@ impl Anora {
             row(
                 self,
                 "Update automatically",
-                "Anora installs new versions by itself, waiting until nothing is playing. Turn it off to choose when to update.",
+                "Anora installs a new version when it starts. While it's open, it only tells you one is ready. Turn this off to always choose when.",
                 switch("auto-update", auto_update, self, |a, on, cx| a.update_settings(cx, |s| s.desktop.manual_updates = !on), cx),
             ),
             row(self, "Data folder", &dir.to_string_lossy(), pill_button("data-open", Some("folder-open"), "Open", false, self, move |_, _, _| {

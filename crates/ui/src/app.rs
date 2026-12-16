@@ -395,7 +395,6 @@ impl Anora {
             ("library_folder", "Add a folder path, e.g. C:\\Users\\you\\Music"),
             ("download_folder", "Download folder"),
             ("plugin_file", "Path to extension file (.anp), e.g. C:\\path\\to\\extension.anp"),
-            ("plugin_config_dir", "Plugin extensions/config folder"),
             ("plugin_search", "Search with selected plugin provider…"),
             ("plugin_grant", "Paste verification grant or callback URL"),
             ("module_url", "Module URL"),
@@ -907,9 +906,12 @@ impl Anora {
         }
         cx.spawn(async move |this, cx| {
             cx.background_executor().timer(Duration::from_secs(8)).await;
+            // The check at start may install (when automatic updates are on);
+            // the ones while Anora is open only announce what they find.
+            let mut at_start = true;
             loop {
                 let found = cx.background_executor().spawn(async { crate::updater::check() }).await;
-                let waiting = this.update(cx, |this, cx| {
+                let installed = this.update(cx, |this, cx| {
                     match found {
                         Ok(Some(r)) => {
                             let dismissed = this.update_dismissed.as_deref() == Some(r.version.as_str());
@@ -922,19 +924,19 @@ impl Anora {
                         Ok(None) => {}
                         Err(e) => log::info!("update check: {e:#}"),
                     }
-                    // Automatic updates install between songs, never over one.
                     let offered = this.update.as_ref().is_some_and(|u| matches!(u.state, UpdateState::Offered));
-                    if offered && !this.settings.desktop.manual_updates {
-                        if this.is_playing() {
-                            return true;
-                        }
+                    if at_start && offered && !this.settings.desktop.manual_updates && !this.is_playing() {
                         this.start_update(cx);
+                        return true;
                     }
                     false
                 });
-                let Ok(waiting) = waiting else { return };
-                let wait = if waiting { 5 * 60 } else { 6 * 3600 };
-                cx.background_executor().timer(Duration::from_secs(wait)).await;
+                // Installing (Anora quits for it), or Anora closed.
+                if !matches!(installed, Ok(false)) {
+                    return;
+                }
+                at_start = false;
+                cx.background_executor().timer(Duration::from_secs(30 * 60)).await;
             }
         })
         .detach();
