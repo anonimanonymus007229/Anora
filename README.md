@@ -60,11 +60,13 @@ Anora started as a native port of the [BitChord](https://bitchord.in) web app an
 - **YouTube Music**: home, search, albums, artists, playlists, your library and history.
 - **Spotify playlists and liked songs**, matched to YouTube Music and played from there.
 - **Your own music**: add folders and Anora scans them.
-- **Downloads** with tags and artwork embedded.
+- **Downloads** with the album's cover, year, track number and album artist embedded.
 - **Artist pages** with full-bleed artwork, top songs, latest release and the bio.
+- **Anora playlists**: kept on your computer, with songs from YouTube Music, Spotify and your own files side by side.
+- **Copy to YouTube Music**: turn a Spotify or Anora playlist into a private YouTube Music playlist in one click.
 
 #### Lyrics
-- **15 providers raced in your order**: lrc.red, BiniLyrics, BetterLyrics, LyricsPlus, Unison, AMLL TTML DB, Spicy Lyrics, NetEase Cloud Music, PetitLyrics, KuGou, LRCLIB, YouTube Music, YouTube captions, Genius and more.
+- **16 providers raced in your order**: lrc.red, BiniLyrics, Zarz (Apple Music), BetterLyrics, LyricsPlus, Unison, AMLL TTML DB, Spicy Lyrics, NetEase Cloud Music, PetitLyrics, KuGou, LRCLIB, YouTube Music, YouTube captions, Genius and more.
 - **Word and syllable timing** with a soft wipe, background vocals and duet sides.
 - **Letter-by-letter mode**: long words rise one letter at a time.
 - **Pick the source** per song from the lyrics panel.
@@ -76,6 +78,11 @@ Anora started as a native port of the [BitChord](https://bitchord.in) web app an
 - **Native audio engine**: gapless playback, crossfade and **Automix** beat-matched blends.
 - **Equalizer, speed and skip silence.**
 - **Sleep timer** that fades out.
+
+#### Wrapped
+- **Your year in music** as a story you click through: minutes listened, top songs, artists and album, your biggest month and longest streak.
+- **Then the whole page**, with a button to save your top songs as a playlist.
+- **In the sidebar from December 1**; Settings › Wrapped shows the year so far.
 
 #### The app
 - **Full-screen player** with an animated backdrop drawn from the artwork.
