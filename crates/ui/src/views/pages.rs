@@ -290,11 +290,6 @@ impl Anora {
                 scopes.push(Scope::Module(m.url.clone()));
             }
         }
-        for plugin in &self.plugins {
-            for pr in plugin.providers.iter().filter(|e| e.enabled && e.has_search) {
-                scopes.push(Scope::Plugin(plugin.manifest.id.clone(), pr.id.clone()));
-            }
-        }
         let options: Vec<(Scope, SharedString)> = scopes.iter().map(|s| (s.clone(), s.label(self).into())).collect();
         let selected = self.scope.clone();
         div()
@@ -309,124 +304,24 @@ impl Anora {
 
     /// The search page's bar (web SearchPage + SearchField): a 38px pill,
     /// at most 492px wide, centred, 12px above and below, on header material.
-    fn search_bar(&mut self, cx: &mut Context<Self>) -> AnyElement {
+    fn search_bar(&mut self, _cx: &mut Context<Self>) -> AnyElement {
         let p = self.palette;
-        let current_label = match &self.scope {
-            Scope::Plugin(plugin_id, provider_id) => self
-                .plugins
-                .iter()
-                .find(|p| p.manifest.id == *plugin_id)
-                .and_then(|p| p.providers.iter().find(|pr| pr.id == *provider_id))
-                .map(|pr| pr.label().to_string())
-                .unwrap_or_else(|| provider_id.clone()),
-            _ => "YouTube Music".to_string(),
-        };
-        let menu_open = self.search_provider_menu;
-        let providers: Vec<(Option<(String, String)>, String)> = std::iter::once((None, "YouTube Music".to_string()))
-            .chain(self.plugins.iter().flat_map(|pl| {
-                pl.providers
-                    .iter()
-                    .filter(|pr| pr.enabled && pr.has_search)
-                    .map(|pr| (Some((pl.manifest.id.clone(), pr.id.clone())), pr.label().to_string()))
-            }))
-            .collect();
-
         div()
-            .relative()
             .flex()
             .justify_center()
             .py(px(12.0))
             .bg(p.header_material)
             .child(
-                div()
-                    .relative()
-                    .w(px(560.0))
-                    .max_w_full()
-                    .flex()
-                    .items_center()
-                    .gap(px(8.0))
-                    .child(
-                        div()
-                            .id("search-provider-btn")
-                            .flex()
-                            .items_center()
-                            .gap(px(6.0))
-                            .h(px(38.0))
-                            .px(px(12.0))
-                            .rounded(px(1000.0))
-                            .bg(p.page_bg)
-                            .border_1()
-                            .border_color(p.search_border)
-                            .cursor_pointer()
-                            .hover(move |d| d.bg(p.quinary))
-                            .child(svg_icon("search", 14.0, p.secondary))
-                            .child(div().ty(ty::BODY_EMPHASIZED).text_color(p.primary).child(current_label))
-                            .child(svg_icon("chevron-down", 13.0, p.secondary))
-                            .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
-                                this.search_provider_menu = !this.search_provider_menu;
-                                cx.notify();
-                            })),
-                    )
-                    .child(
-                        div().flex_1().min_w_0().child(
-                            gpui_kit::component::input::Input::new(&self.search_input)
-                                .prefix(svg_icon("search", 15.0, p.secondary))
-                                .cleanable(true)
-                                .h(px(38.0))
-                                .rounded(px(1000.0))
-                                .ty(ty::BODY)
-                                .border_color(p.search_border)
-                                .bg(p.page_bg),
-                        ),
-                    )
-                    .when(menu_open, |d| {
-                        d.child(
-                            div()
-                                .id("search-provider-menu")
-                                .absolute()
-                                .top(px(44.0))
-                                .left_0()
-                                .w(px(230.0))
-                                .p(px(6.0))
-                                .rounded(px(12.0))
-                                .bg(p.page_bg)
-                                .border_1()
-                                .border_color(p.divider)
-                                .shadow_lg()
-                                .flex()
-                                .flex_col()
-                                .gap(px(2.0))
-                                .children(providers.into_iter().enumerate().map(|(i, (id, label))| {
-                                    let active = match (&self.scope, &id) {
-                                        (Scope::Plugin(cur_pl, cur_pr), Some((pl, pr))) => cur_pl == pl && cur_pr == pr,
-                                        (s, None) if !matches!(s, Scope::Plugin(_, _)) => true,
-                                        _ => false,
-                                    };
-                                    div()
-                                        .id(("sp-item", i))
-                                        .flex()
-                                        .items_center()
-                                        .gap(px(8.0))
-                                        .px(px(10.0))
-                                        .py(px(7.0))
-                                        .rounded(px(8.0))
-                                        .cursor_pointer()
-                                        .ty(ty::BODY)
-                                        .when(active, |d| d.bg(p.key.opacity(0.22)).text_color(p.primary))
-                                        .when(!active, |d| d.text_color(p.primary).hover(move |d| d.bg(p.quinary)))
-                                        .child(svg_icon("search", 13.0, p.secondary))
-                                        .child(label)
-                                        .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
-                                            this.search_provider_menu = false;
-                                            let next = match &id {
-                                                Some((pl, pr)) => Scope::Plugin(pl.clone(), pr.clone()),
-                                                None => Scope::All,
-                                            };
-                                            this.set_scope(next, cx);
-                                        }))
-                                })),
-                        )
-                    }),
+                div().w(px(492.0)).max_w_full().child(
+                    gpui_kit::component::input::Input::new(&self.search_input)
+                        .prefix(svg_icon("search", 15.0, p.secondary))
+                        .cleanable(true)
+                        .h(px(38.0))
+                        .rounded(px(1000.0))
+                        .ty(ty::BODY)
+                        .border_color(p.search_border)
+                        .bg(p.page_bg),
+                ),
             )
             .into_any_element()
     }
@@ -468,7 +363,8 @@ impl Anora {
         if r.is_empty() {
             return empty_state(self, "search", "No Results", "Try a different search.");
         }
-        let songs: Vec<Track> = r.songs.iter().chain(r.top.iter()).filter_map(|i| i.as_track()).collect();
+        // YouTube's top match leads, then its other songs.
+        let songs: Vec<Track> = r.top.iter().chain(r.songs.iter()).filter_map(|i| i.as_track()).collect();
         let mut seen = std::collections::HashSet::new();
         let songs: Vec<Track> = songs.into_iter().filter(|t| seen.insert(t.video_id.clone())).collect();
         let videos: Vec<Track> = r.videos.iter().filter_map(|i| i.as_track()).collect();

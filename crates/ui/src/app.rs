@@ -246,7 +246,6 @@ pub struct Anora {
     pub plugin_searching: bool,
     pub plugin_dl_provider: Option<(String, String)>,
     pub plugin_dl_quality: Option<String>,
-    pub search_provider_menu: bool,
     pub plugin_tab: PluginTab,
     pub plugin_downloaded: Vec<Track>,
     pub devices: Vec<String>,
@@ -319,6 +318,8 @@ pub struct Anora {
     pub song_drag: Option<crate::song_drag::SongDrag>,
     pub queue_gap: crate::song_drag::QueueGap,
     pub queue_layout: crate::song_drag::QueueLayoutCell,
+    /// Up Next's scroll position: only the rows in view are drawn.
+    pub queue_scroll: ScrollHandle,
     pub queue_inserted: Option<(String, std::time::Instant)>,
     /// The click that ends a drag isn't a click on the row.
     pub drag_swallow_click: bool,
@@ -357,6 +358,26 @@ impl Anora {
             log::error!("library database: {e:#}; using a temporary one");
             Database::in_memory().expect("in-memory database")
         }));
+        // Paths saved while the files were in a Sonora folder follow them to Anora's.
+        storage::default_download_dir();
+        for (old, new) in storage::moved_folders() {
+            if let Err(e) = db.move_paths(&old, &new) {
+                log::warn!("couldn't update paths under {}: {e:#}", old.display());
+            }
+            let before = settings.clone();
+            let fix = |p: &mut String| {
+                if let Some(moved) = storage::moved_path(p, &old, &new) {
+                    *p = moved;
+                }
+            };
+            settings.plugins.plugin_paths.iter_mut().for_each(fix);
+            settings.plugins.config_dirs.values_mut().for_each(fix);
+            settings.library.folders.iter_mut().for_each(fix);
+            settings.downloads.folder.iter_mut().for_each(fix);
+            if settings != before {
+                let _ = store.save(&settings);
+            }
+        }
         let yt = Arc::new(YouTube::new(&settings.content.language, &settings.content.region));
 
         let (engine, engine_error) = match Engine::new(settings.playback.output_device.clone()) {
@@ -492,7 +513,6 @@ impl Anora {
             plugin_searching: false,
             plugin_dl_provider: None,
             plugin_dl_quality: None,
-            search_provider_menu: false,
             plugin_tab: PluginTab::Providers,
             plugin_downloaded: Vec::new(),
             devices: audio::output_devices(),
@@ -504,6 +524,7 @@ impl Anora {
             song_drag: None,
             queue_gap: Default::default(),
             queue_layout: Default::default(),
+            queue_scroll: ScrollHandle::new(),
             queue_inserted: None,
             drag_swallow_click: false,
             page_bar: Default::default(),
@@ -663,7 +684,14 @@ impl Anora {
         let covers_gone = || {
             app.db.local_tracks().unwrap_or_default().iter().any(|t| t.artwork.as_ref().is_some_and(|a| !std::path::Path::new(a).exists()))
         };
-        if !app.settings.library.folders.is_empty() && (app.settings.library.scan_on_start || covers_gone()) {
+        // The full-size covers kept before 1.5.1 go (moved aside at once, deleted
+        // in the background: it can be gigabytes); the scan makes small ones.
+        let old_covers = storage::cache_dir().join("artwork");
+        let doomed = storage::cache_dir().join("artwork-old");
+        if old_covers.is_dir() && std::fs::rename(&old_covers, &doomed).is_ok() || doomed.is_dir() {
+            std::thread::spawn(move || std::fs::remove_dir_all(doomed));
+        }
+        if (!app.settings.library.folders.is_empty() && app.settings.library.scan_on_start) || covers_gone() {
             app.scan_library(cx);
         }
         app.ensure_page(cx);

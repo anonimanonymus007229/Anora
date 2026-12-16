@@ -236,7 +236,26 @@ impl Anora {
                             .child(img(crate::assets::logo()).size(px(20.0)).flex_none())
                             .child(div().ty(ty::LOGO).text_color(p.primary).child("Anora"))
                             .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.navigate(Route::Home, cx))),
-                    ),
+                    )
+                    // Back and forward, like mouse 4 and 5; dimmed when there's nowhere to go.
+                    .child(div().flex().items_center().gap(px(2.0)).ml(px(14.0)).children([
+                        ("nav-back", "chevron-left", self.history.can_go_back(), true),
+                        ("nav-forward", "chevron-right", self.history.can_go_forward(), false),
+                    ].map(|(id, glyph, enabled, back)| {
+                        div()
+                            .id(id)
+                            .size(px(26.0))
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .rounded(px(6.0))
+                            .child(svg_icon(glyph, 16.0, if enabled { p.primary } else { p.tertiary }))
+                            .when(enabled, |d| {
+                                d.cursor_pointer().hover(move |d| d.bg(p.quinary)).on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                                    if back { this.go_back(cx) } else { this.go_forward(cx) }
+                                }))
+                            })
+                    }))),
             )
             .child(div().id("nav-scroll").flex().flex_col().flex_1().min_h_0().overflow_y_scroll().px(px(12.0)).py(px(4.0)).children(items))
             .child(

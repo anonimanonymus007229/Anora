@@ -501,7 +501,7 @@ impl Anora {
         let tiers: Vec<Tier> = self.player.queue.iter().map(|e| e.tier).collect();
         let autoplay_at = state::queue::autoplay_section_start(&tiers, index);
         let can_clear = !state::queue::upcoming_user_queue_indices(&tiers, index).is_empty();
-        let upcoming: Vec<(usize, state::queue::QueueEntry)> = self.player.queue.iter().cloned().enumerate().filter(|(i, _)| (*i as isize) > index).collect();
+        let upcoming: Vec<usize> = (0..self.player.queue.len()).filter(|i| (*i as isize) > index).collect();
         let playing_from = self.player.current().and_then(|e| e.source.as_ref().map(|s| s.title.clone()));
         let crossfade = self.settings.playback.crossfade_sec;
         let automix = self.settings.playback.automix;
@@ -614,32 +614,64 @@ impl Anora {
                 .child(if autoplay && repeat == RepeatMode::Off && index >= 0 { "AutoPlay is finding similar music." } else { "Songs you play next appear here." })
                 .into_any_element()
         } else {
+            // Only what's in view (plus a margin) is built: a long queue would
+            // otherwise lay out every row on each frame. The rest is spacing.
+            const ROW: f32 = crate::song_drag::ROW_HEIGHT;
+            const AUTOPLAY_HEADER: f32 = 72.0;
+            let top = f32::from(-self.queue_scroll.offset().y);
+            let view = f32::from(self.queue_scroll.bounds().size.height).max(1200.0);
+            let (shown_from, shown_to) = (top - 600.0, top + view + 600.0);
             let mut rows: Vec<AnyElement> = Vec::new();
+            let mut y = 0.0;
+            let mut skipped = 0.0;
             let mut autoplay_header = false;
-            for (i, e) in &upcoming {
-                if *i >= autoplay_at && !autoplay_header {
-                    autoplay_header = true;
+            for &i in &upcoming {
+                let header = i >= autoplay_at && !autoplay_header;
+                autoplay_header |= header;
+                // A song dragged in opens a gap where it would land.
+                let gap = self.queue_gap.height_before(i);
+                let height = if header { AUTOPLAY_HEADER } else { 0.0 } + gap + ROW;
+                if y + height < shown_from || y > shown_to {
+                    y += height;
+                    skipped += height;
+                    continue;
+                }
+                y += height;
+                if skipped > 0.0 {
+                    rows.push(div().h(px(skipped)).flex_none().into_any_element());
+                    skipped = 0.0;
+                }
+                if header {
                     rows.push(
                         div()
+                            .h(px(AUTOPLAY_HEADER))
+                            .flex_none()
                             .mx(px(10.0))
-                            .mt(px(18.0))
-                            .mb(px(2.0))
+                            .pb(px(8.0))
                             .flex()
-                            .items_center()
-                            .gap(px(6.0))
-                            .ty(ty::CALLOUT_EMPHASIZED)
-                            .text_color(p.primary)
-                            .child(svg_icon("infinity", 14.0, p.primary))
-                            .child("AutoPlay")
+                            .flex_col()
+                            .justify_end()
+                            .gap(px(2.0))
+                            .child(
+                                div()
+                                    .flex()
+                                    .items_center()
+                                    .gap(px(6.0))
+                                    .ty(ty::CALLOUT_EMPHASIZED)
+                                    .text_color(p.primary)
+                                    .child(svg_icon("infinity", 14.0, p.primary))
+                                    .child("AutoPlay"),
+                            )
+                            .child(div().ty(ty::CALLOUT).text_color(p.secondary).child("Similar music, from YouTube Music’s radio."))
                             .into_any_element(),
                     );
-                    rows.push(div().mx(px(10.0)).mb(px(8.0)).ty(ty::CALLOUT).text_color(p.secondary).child("Similar music, from YouTube Music’s radio.").into_any_element());
                 }
-                // A song dragged in opens a gap where it would land.
-                let gap = self.queue_gap.height_before(*i);
                 if gap > 0.0 {
                     rows.push(div().h(px(gap)).flex_none().into_any_element());
                 }
+                let e = self.player.queue[i].clone();
+                let e = &e;
+                let i = &i;
                 let row = self.queue_row(*i, e, cx);
                 // The song just dropped in slides into its place.
                 let landed = self.queue_inserted.as_ref().filter(|(id, at)| *id == e.entry_id && at.elapsed().as_secs_f32() < 0.5).map(|(_, at)| *at);
@@ -654,11 +686,11 @@ impl Anora {
                     None => row,
                 });
             }
-            let end_gap = self.queue_gap.height_before(self.player.queue.len());
+            let end_gap = skipped + self.queue_gap.height_before(self.player.queue.len());
             if end_gap > 0.0 {
                 rows.push(div().h(px(end_gap)).flex_none().into_any_element());
             }
-            div().id("upnext").flex_1().min_h_0().overflow_y_scroll().px(px(10.0)).pb(px(120.0)).children(rows).into_any_element()
+            div().id("upnext").flex_1().min_h_0().overflow_y_scroll().track_scroll(&self.queue_scroll).px(px(10.0)).pb(px(120.0)).children(rows).into_any_element()
         };
         let layout = self.queue_layout.clone();
         div()

@@ -20,30 +20,80 @@ pub mod wrapped;
 
 pub const APP_DIR: &str = "Anora";
 const KEYRING_SERVICE: &str = "app.anora.desktop";
-/// What the app was called before Anora, newest first: its folders and
-/// keychain entries move over the first time they're needed.
-const LEGACY_APP_DIRS: [&str; 2] = ["Sonora", "BitChord"];
+/// What the app was called before Anora: its folders move over the first
+/// time they're needed. (Not "BitChord": that's the web app's own desktop app now.)
+const LEGACY_APP_DIRS: [&str; 1] = ["Sonora"];
+/// Keychain entries saved under the older names, newest first.
 const LEGACY_KEYRING_SERVICES: [&str; 2] = ["app.sonora.desktop", "in.bitchord.desktop"];
 
-/// `base/Anora`, after moving an older name's folder there if only that exists.
+/// `base/Anora`, after moving an older name's folder into it: renamed whole
+/// when there's no Anora folder yet, else merged in. Files Anora already has
+/// win; the older copies end up in `Anora/Sonora leftovers`, so no old
+/// folder is left behind. Anything in use stays put until the next start.
 fn app_dir_in(base: PathBuf) -> PathBuf {
     let dir = base.join(APP_DIR);
-    if dir.exists() {
-        return dir;
-    }
-    if let Some(legacy) = LEGACY_APP_DIRS.iter().map(|n| base.join(n)).find(|p| p.is_dir()) {
-        if let Err(e) = std::fs::rename(&legacy, &dir) {
-            log::warn!("couldn't move {} to {}: {e}", legacy.display(), dir.display());
-            return legacy;
+    for (name, legacy) in LEGACY_APP_DIRS.iter().map(|n| (n, base.join(n))).filter(|(_, p)| p.is_dir()) {
+        if !dir.exists() {
+            match std::fs::rename(&legacy, &dir) {
+                Ok(()) => continue,
+                Err(e) => {
+                    log::warn!("couldn't move {} to {}: {e}", legacy.display(), dir.display());
+                    return legacy;
+                }
+            }
+        }
+        merge_dir(&legacy, &dir);
+        if legacy.exists() {
+            let aside = dir.join(format!("{name} leftovers"));
+            if !aside.exists() {
+                let _ = std::fs::rename(&legacy, &aside);
+            }
         }
     }
     dir
+}
+
+/// Moves what `from` holds into `to`, folder by folder, then removes `from` if empty.
+fn merge_dir(from: &Path, to: &Path) {
+    let _ = std::fs::create_dir_all(to);
+    for entry in std::fs::read_dir(from).into_iter().flatten().flatten() {
+        let (src, dst) = (entry.path(), to.join(entry.file_name()));
+        if !dst.exists() {
+            if let Err(e) = std::fs::rename(&src, &dst) {
+                log::warn!("couldn't move {} to {}: {e}", src.display(), dst.display());
+            }
+        } else if src.is_dir() && dst.is_dir() {
+            merge_dir(&src, &dst);
+        }
+    }
+    let _ = std::fs::remove_dir(from);
+}
+
+/// Older names' folders that are gone now, with the Anora folder their files
+/// went to: paths saved while they existed are pointed there (`Database::move_paths`).
+pub fn moved_folders() -> Vec<(PathBuf, PathBuf)> {
+    [dirs::data_dir(), dirs::cache_dir(), dirs::audio_dir().or_else(dirs::home_dir)]
+        .into_iter()
+        .flatten()
+        .flat_map(|base| LEGACY_APP_DIRS.iter().map(move |n| (base.join(n), base.join(APP_DIR))))
+        .filter(|(old, new)| !old.exists() && new.exists())
+        .collect()
+}
+
+/// `path` under `new` instead of `old`, when it was under `old`.
+pub fn moved_path(path: &str, old: &Path, new: &Path) -> Option<String> {
+    Path::new(path).strip_prefix(old).ok().map(|rest| new.join(rest).to_string_lossy().into_owned())
 }
 
 /// Where the app's files live: `%APPDATA%\Anora`, `~/Library/Application Support/Anora`, `~/.local/share/Anora`.
 pub fn data_dir() -> PathBuf {
     static DIR: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
     DIR.get_or_init(|| app_dir_in(dirs::data_dir().unwrap_or_else(|| PathBuf::from(".")))).clone()
+}
+
+/// Local files' covers, small and one per album (`providers::local`).
+pub fn covers_dir() -> PathBuf {
+    cache_dir().join("covers")
 }
 
 pub fn cache_dir() -> PathBuf {
@@ -55,16 +105,10 @@ pub fn cache_dir() -> PathBuf {
     .clone()
 }
 
-/// `<Music>/Anora`, the default download folder (an older name's folder while
-/// that holds earlier downloads and there is no Anora folder yet; music
-/// folders aren't moved, the user may keep other things there).
+/// `<Music>/Anora`, the default download folder (`<Music>/Sonora` moves into it).
 pub fn default_download_dir() -> PathBuf {
-    let base = dirs::audio_dir().or_else(dirs::home_dir).unwrap_or_else(|| PathBuf::from("."));
-    let dir = base.join(APP_DIR);
-    if dir.exists() {
-        return dir;
-    }
-    LEGACY_APP_DIRS.iter().map(|n| base.join(n)).find(|p| p.is_dir()).unwrap_or(dir)
+    static DIR: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
+    DIR.get_or_init(|| app_dir_in(dirs::audio_dir().or_else(dirs::home_dir).unwrap_or_else(|| PathBuf::from(".")))).clone()
 }
 
 // ---- Settings --------------------------------------------------------------------------
@@ -376,6 +420,22 @@ impl Database {
         Ok(())
     }
 
+    /// Paths saved under `old` (a folder that moved) pointed under `new`: local
+    /// files, and the songs history and playlists keep with their paths.
+    pub fn move_paths(&self, old: &Path, new: &Path) -> Result<()> {
+        let sep = std::path::MAIN_SEPARATOR;
+        let (old, new) = (format!("{}{sep}", old.display()), format!("{}{sep}", new.display()));
+        // As they appear inside the JSON columns.
+        let json = |s: &str| serde_json::to_string(s).map(|q| q[1..q.len() - 1].to_string());
+        let (old_json, new_json) = (json(&old)?, json(&new)?);
+        let conn = self.conn.lock();
+        conn.execute("UPDATE OR IGNORE local_tracks SET path = ?2 || substr(path, length(?1) + 1) WHERE substr(path, 1, length(?1)) = ?1", [&old, &new])?;
+        for (table, column) in [("local_tracks", "data"), ("history", "track"), ("anora_playlist_tracks", "track")] {
+            conn.execute(&format!("UPDATE {table} SET {column} = replace({column}, ?1, ?2) WHERE instr({column}, ?1) > 0"), [&old_json, &new_json])?;
+        }
+        Ok(())
+    }
+
     /// The file's modification time as last scanned, to skip unchanged files.
     /// None (read it again) when the cover it was given is no longer on disk,
     /// as after the artwork cache moved or was cleared.
@@ -678,6 +738,23 @@ mod tests {
     }
 
     #[test]
+    fn moved_folders_take_their_saved_paths_along() {
+        let db = Database::in_memory().unwrap();
+        let (old, new) = (std::path::PathBuf::from("/m/Sonora"), std::path::PathBuf::from("/m/Anora"));
+        let path = old.join("song.m4a").to_string_lossy().into_owned();
+        let mut song = local(&path, Some("vid"));
+        song.artwork = Some(old.join("cover.jpg").to_string_lossy().into_owned());
+        db.upsert_local(&song).unwrap();
+        db.upsert_local(&local(&std::path::PathBuf::from("/m/Sonora Extra/x.flac").to_string_lossy(), None)).unwrap();
+        db.move_paths(&old, &new).unwrap();
+        // (Not `downloaded_path`: that only answers for files that exist.)
+        let row = db.local_tracks().unwrap().into_iter().find(|t| t.source_id.as_deref() == Some("vid")).unwrap();
+        assert_eq!(row.path, new.join("song.m4a").to_string_lossy(), "the stored copy of the path moved too");
+        assert_eq!(row.artwork.as_deref(), Some(&*new.join("cover.jpg").to_string_lossy()));
+        assert!(db.local_tracks().unwrap().iter().any(|t| t.path.contains("Sonora Extra")), "a different folder that only starts the same stays");
+    }
+
+    #[test]
     fn cache_expires() {
         let db = Database::in_memory().unwrap();
         db.cache_put("k", "v", 60).unwrap();
@@ -743,8 +820,27 @@ mod tests {
         std::fs::create_dir_all(base.join("BitChord")).unwrap();
         let dir = super::app_dir_in(base.clone());
         assert_eq!(dir, base.join("Anora"));
-        assert!(dir.join("settings.json").exists(), "the newest old name wins");
-        assert!(!base.join("Sonora").exists() && base.join("BitChord").exists());
+        assert!(dir.join("settings.json").exists());
+        assert!(!base.join("Sonora").exists() && base.join("BitChord").exists(), "BitChord's own app keeps its folder");
+        let _ = std::fs::remove_dir_all(base);
+    }
+
+    #[test]
+    fn sonora_merges_into_an_existing_anora_folder() {
+        let base = std::env::temp_dir().join(format!("anora-merge-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        for (file, text) in [("Sonora/plugins/installed/a.anp", "old a"), ("Sonora/library.db", "old db"), ("Anora/library.db", "new db"), ("Anora/plugins/cache/x", "x")] {
+            std::fs::create_dir_all(base.join(file).parent().unwrap()).unwrap();
+            std::fs::write(base.join(file), text).unwrap();
+        }
+        let dir = super::app_dir_in(base.clone());
+        assert!(!base.join("Sonora").exists(), "no Sonora folder left");
+        assert_eq!(std::fs::read_to_string(dir.join("plugins/installed/a.anp")).unwrap(), "old a");
+        assert!(dir.join("plugins/cache/x").exists());
+        assert_eq!(std::fs::read_to_string(dir.join("library.db")).unwrap(), "new db", "Anora's own copy wins");
+        assert_eq!(std::fs::read_to_string(dir.join("Sonora leftovers/library.db")).unwrap(), "old db", "the old one is kept aside");
+        let moved = super::moved_path(&base.join("Sonora/plugins/installed/a.anp").to_string_lossy(), &base.join("Sonora"), &dir);
+        assert_eq!(moved.as_deref(), Some(&*dir.join("plugins/installed/a.anp").to_string_lossy()));
         let _ = std::fs::remove_dir_all(base);
     }
 }

@@ -826,12 +826,16 @@ impl Anora {
             return;
         }
         self.scan_status = Some("Scanning…".into());
-        let folders: Vec<std::path::PathBuf> = self.settings.library.folders.iter().map(Into::into).collect();
+        let mut folders: Vec<std::path::PathBuf> = self.settings.library.folders.iter().map(Into::into).collect();
+        let downloads = self.settings.downloads.folder.clone().map(std::path::PathBuf::from).unwrap_or_else(storage::default_download_dir);
+        if downloads.is_dir() && !folders.iter().any(|f| downloads.starts_with(f)) {
+            folders.push(downloads);
+        }
         let db = self.db.clone();
         self.bg(
             cx,
             move || -> Result<providers::local::ScanReport> {
-                let art = storage::cache_dir().join("artwork");
+                let art = storage::covers_dir();
                 let (report, seen) = providers::local::scan(
                     &folders,
                     &art,
@@ -953,7 +957,7 @@ impl Anora {
                 providers::download::tag_file(&path, &meta).context("tagging")?;
                 // Read the finished file back like the library scan does, so the app shows
                 // exactly what's in it, cover included (cached on disk, not a web address).
-                let file = providers::local::read_file(&path, &storage::cache_dir().join("artwork")).context("reading the finished file")?;
+                let file = providers::local::read_file(&path, &storage::covers_dir()).context("reading the finished file")?;
                 db.upsert_local(&local_row(providers::local::ScannedFile { source_id: Some(track.video_id.clone()), ..file }))?;
                 Ok(())
             },
@@ -1409,7 +1413,7 @@ impl Anora {
                         }
                         let file = providers::local::read_file(
                             &outcome.file_path,
-                            &storage::cache_dir().join("artwork"),
+                            &storage::covers_dir(),
                         )
                         .context("reading downloaded file")?;
                         db.upsert_local(&local_row(providers::local::ScannedFile {

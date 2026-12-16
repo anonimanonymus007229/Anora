@@ -1,7 +1,7 @@
 //! Local music: walking the library folders and reading each file's tags and
 //! audio properties with `lofty`. Unchanged files (same mtime) are skipped,
-//! so a rescan of a big library is quick. Embedded covers are written once to
-//! the artwork cache so the UI can show them like any other image.
+//! so a rescan of a big library is quick. Embedded covers go to the artwork
+//! cache as one small JPEG per album, so the UI can show them like any other image.
 
 use std::path::{Path, PathBuf};
 
@@ -79,19 +79,8 @@ pub fn read_file(path: &Path, artwork_dir: &Path) -> Option<ScannedFile> {
     let genre = get(&|t| t.genre().map(|s| s.to_string()));
     let source_id = get(&|t| t.comment().map(|s| s.to_string())).and_then(|c| c.strip_prefix("ANORA_SOURCE=").or_else(|| c.strip_prefix("SONORA_SOURCE=")).or_else(|| c.strip_prefix("BITCHORD_SOURCE=")).map(String::from));
 
-    let artwork = tag.and_then(|t| t.pictures().first()).and_then(|pic| {
-        let digest = format!("{:x}", md5::compute(pic.data()));
-        let ext = match pic.mime_type().map(|m| m.as_str()) {
-            Some("image/png") => "png",
-            _ => "jpg",
-        };
-        let out = artwork_dir.join(format!("{digest}.{ext}"));
-        if !out.exists() {
-            std::fs::create_dir_all(artwork_dir).ok()?;
-            std::fs::write(&out, pic.data()).ok()?;
-        }
-        Some(out.to_string_lossy().into_owned())
-    });
+    let album_key = album.as_deref().map(|a| (album_artist.as_deref().unwrap_or(&artist), a));
+    let artwork = tag.and_then(|t| t.pictures().first()).and_then(|pic| cover_file(pic.data(), album_key, artwork_dir));
 
     Some(ScannedFile {
         path: path.to_string_lossy().into_owned(),
@@ -113,6 +102,33 @@ pub fn read_file(path: &Path, artwork_dir: &Path) -> Option<ScannedFile> {
         modified: modified(path),
         source_id,
     })
+}
+
+/// Largest side of a cached cover, in pixels: enough for the full-screen player.
+const COVER_SIZE: u32 = 600;
+
+/// The cover as a small JPEG in `dir`, one per album (by album artist and
+/// title), else one per picture. Embedded art is often several megabytes and
+/// differs byte for byte between an album's files, so keeping it as it came
+/// grew the cache to gigabytes.
+fn cover_file(data: &[u8], album: Option<(&str, &str)>, dir: &Path) -> Option<String> {
+    let key = match album {
+        Some((artist, album)) => md5::compute(format!("{}\0{}", artist.to_lowercase(), album.to_lowercase())),
+        None => md5::compute(data),
+    };
+    let out = dir.join(format!("{key:x}.jpg"));
+    if !out.exists() {
+        let img = image::load_from_memory(data).ok()?;
+        let img = if img.width() > COVER_SIZE || img.height() > COVER_SIZE { img.thumbnail(COVER_SIZE, COVER_SIZE) } else { img };
+        std::fs::create_dir_all(dir).ok()?;
+        // Written aside and renamed, so a cover cut short isn't kept.
+        let tmp = out.with_extension("part");
+        let mut file = std::io::BufWriter::new(std::fs::File::create(&tmp).ok()?);
+        image::codecs::jpeg::JpegEncoder::new_with_quality(&mut file, 85).encode_image(&img.to_rgb8()).ok()?;
+        drop(file);
+        std::fs::rename(&tmp, &out).ok()?;
+    }
+    Some(out.to_string_lossy().into_owned())
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
