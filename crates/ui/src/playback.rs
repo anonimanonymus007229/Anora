@@ -30,7 +30,10 @@ struct Resolved {
     song: Option<Track>,
 }
 
-fn resolve(yt: &YouTube, db: &Database, modules: &[ModuleEntry], module: Option<(ModuleEntry, ModuleTrack)>, track: &Track, local_everywhere: bool) -> Result<Resolved> {
+/// An extension song that can play without being downloaded: its extension and its details.
+type PluginSource = (Arc<providers::plugins::PluginRuntime>, providers::plugins::PluginTrack);
+
+fn resolve(yt: &YouTube, db: &Database, modules: &[ModuleEntry], module: Option<(ModuleEntry, ModuleTrack)>, plugin: Option<PluginSource>, track: &Track, local_everywhere: bool) -> Result<Resolved> {
     if let Some(path) = &track.local_path {
         return Ok(local_file(path, track.duration_sec));
     }
@@ -44,7 +47,7 @@ fn resolve(yt: &YouTube, db: &Database, modules: &[ModuleEntry], module: Option<
     if let Some((entry, mt)) = module {
         return resolve_module(entry, &mt);
     }
-    resolve_youtube(yt, db, modules, track)
+    resolve_youtube(yt, db, modules, plugin, track)
 }
 
 fn local_file(path: &str, duration_sec: Option<u32>) -> Resolved {
@@ -97,7 +100,7 @@ fn resolve_module(entry: ModuleEntry, mt: &ModuleTrack) -> Result<Resolved> {
     }
 }
 
-fn resolve_youtube(yt: &YouTube, db: &Database, modules: &[ModuleEntry], track: &Track) -> Result<Resolved> {
+fn resolve_youtube(yt: &YouTube, db: &Database, modules: &[ModuleEntry], plugin: Option<PluginSource>, track: &Track) -> Result<Resolved> {
     if track.video_id.starts_with("spotify:") {
         bail!("Still finding this song on YouTube Music");
     }
@@ -112,6 +115,19 @@ fn resolve_youtube(yt: &YouTube, db: &Database, modules: &[ModuleEntry], track: 
                 song: None,
             });
         }
+    }
+    if let Some((rt, pt)) = plugin {
+        let media = match rt.stream(&pt.provider_id, &pt)? {
+            providers::plugins::PluginStream::Url(url) => Media::Http { url, length: None },
+            providers::plugins::PluginStream::File(path) => Media::File(path),
+        };
+        return Ok(Resolved {
+            media,
+            loudness_db: None,
+            duration: track.duration_sec.map(f64::from),
+            stats: StreamStats { source: format!("Extension ({})", rt.manifest.name), ..Default::default() },
+            song: None,
+        });
     }
     let search_yt = if track.video_id.starts_with("plugin:") {
         let q = format!("{} {}", track.title, track.artist_line());
@@ -278,9 +294,10 @@ impl Anora {
             return;
         }
         let (yt, db, module, modules) = (self.yt.clone(), self.db.clone(), self.module_for(&entry.track), self.modules.clone());
+        let plugin = self.plugin_stream_for(&entry.track);
         let everywhere = self.settings.library.local_everywhere;
         let track = entry.track.clone();
-        self.bg(cx, move || resolve(&yt, &db, &modules, module, &track, everywhere), move |this, res, cx| {
+        self.bg(cx, move || resolve(&yt, &db, &modules, module, plugin, &track, everywhere), move |this, res, cx| {
             if this.load_seq != seq {
                 return;
             }
@@ -374,9 +391,10 @@ impl Anora {
         }
         self.prepared_next = Some(entry.entry_id.clone());
         let (yt, db, module, modules) = (self.yt.clone(), self.db.clone(), self.module_for(&entry.track), self.modules.clone());
+        let plugin = self.plugin_stream_for(&entry.track);
         let everywhere = self.settings.library.local_everywhere;
         let track = entry.track.clone();
-        self.bg(cx, move || resolve(&yt, &db, &modules, module, &track, everywhere), move |this, res, cx| {
+        self.bg(cx, move || resolve(&yt, &db, &modules, module, plugin, &track, everywhere), move |this, res, cx| {
             if this.prepared_next.as_deref() != Some(entry.entry_id.as_str()) {
                 return;
             }
@@ -467,6 +485,7 @@ impl Anora {
         let states = self.lyric_source_states.clone();
         let video = track.video_id.clone();
         let prefer = self.settings.lyrics.prefer_syllables;
+        let extensions = self.plugin_lyrics_sources();
         let q = providers::lyrics::LyricsTrack {
             video_id: track.video_id.clone(),
             title: track.title.clone(),
@@ -476,9 +495,25 @@ impl Anora {
         };
         self.bg(
             cx,
-            move || Ok(providers::lyrics::lookup(yt, &q, &sequence, prefer, move |source, state| {
-                states.lock().entry(video.clone()).or_default().insert(source.to_string(), state);
-            })),
+            move || {
+                let found = providers::lyrics::lookup(yt, &q, &sequence, prefer, move |source, state| {
+                    states.lock().entry(video.clone()).or_default().insert(source.to_string(), state);
+                });
+                // Extensions' lyrics, when the built-in sources have none.
+                Ok(found.or_else(|| {
+                    extensions.iter().find_map(|(rt, provider)| {
+                        let lrc = rt.lyrics(provider, &q.title, &q.artist, q.album.as_deref(), q.duration_ms).ok().flatten()?;
+                        let lines = providers::lyrics::parse_lrc(&lrc);
+                        (!lines.is_empty()).then(|| providers::lyrics::LyricsResult {
+                            source: format!("plugin:{}:{provider}", rt.manifest.id),
+                            label: rt.manifest.name.clone(),
+                            lines,
+                            word_synced: false,
+                            synced: true,
+                        })
+                    })
+                }))
+            },
             move |this, found: anyhow::Result<Option<providers::lyrics::LyricsResult>>, _| {
                 if let Ok(Some(r)) = &found {
                     log::info!("lyrics from {} ({})", r.label, if r.word_synced { "word-synced" } else if r.synced { "line-synced" } else { "plain" });
@@ -911,9 +946,10 @@ impl Anora {
     fn refresh_stats(&mut self, cx: &mut Context<Self>) {
         let Some(entry) = self.player.current().cloned() else { return };
         let (yt, db, module, modules) = (self.yt.clone(), self.db.clone(), self.module_for(&entry.track), self.modules.clone());
+        let plugin = self.plugin_stream_for(&entry.track);
         let everywhere = self.settings.library.local_everywhere;
         let id = entry.entry_id.clone();
-        self.bg(cx, move || resolve(&yt, &db, &modules, module, &entry.track, everywhere).map(|r| (r.stats, r.duration)), move |this, res, _| {
+        self.bg(cx, move || resolve(&yt, &db, &modules, module, plugin, &entry.track, everywhere).map(|r| (r.stats, r.duration)), move |this, res, _| {
             if this.player.current().map(|e| e.entry_id == id).unwrap_or(false) {
                 if let Ok((mut stats, duration)) = res {
                     if let Some(info) = &this.snapshot.info {

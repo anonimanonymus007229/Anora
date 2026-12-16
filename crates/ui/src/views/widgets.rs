@@ -236,7 +236,7 @@ pub fn track_menu(menu: PopupMenu, track: &Track, app: WeakEntity<Anora>, cx: &A
             let _ = e.update(cx, |this, cx| f(this, t, cx));
         })
     };
-    let is_plugin_unplayed = track.video_id.starts_with("plugin:") && track.local_path.is_none() && !downloaded;
+    let is_plugin_unplayed = track.video_id.starts_with("plugin:") && track.local_path.is_none() && !downloaded && a.plugin_stream_for(track).is_none();
     let mut m = menu;
     if !is_plugin_unplayed {
         m = m
@@ -423,7 +423,8 @@ pub fn track_row(app: &mut Anora, ctx: &RowContext, i: usize, cx: &mut Context<A
                     return;
                 }
                 let _ = ev;
-                if t_click.video_id.starts_with("plugin:") && t_click.local_path.is_none() && this.db.downloaded_path(&t_click.video_id).is_none() {
+                // An extension song that can't stream is offered for download instead.
+                if t_click.video_id.starts_with("plugin:") && t_click.local_path.is_none() && this.db.downloaded_path(&t_click.video_id).is_none() && this.plugin_stream_for(&t_click).is_none() {
                     this.open_plugin_download(vec![t_click.clone()], cx);
                 } else {
                     this.play_list(&tracks, i, source.clone(), cx);

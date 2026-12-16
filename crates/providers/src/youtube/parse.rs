@@ -553,6 +553,33 @@ pub fn search(v: &Value) -> SearchResults {
     out
 }
 
+/// Plain YouTube's search (www.youtube.com, WEB client): every video,
+/// including music YouTube Music doesn't carry (leaks, live sets, covers).
+pub fn youtube_videos(v: &Value) -> Vec<MusicItem> {
+    let sections = at(v, "/contents/twoColumnSearchResultsRenderer/primaryContents/sectionListRenderer/contents");
+    arr(sections)
+        .iter()
+        .flat_map(|s| arr(at(s, "/itemSectionRenderer/contents")))
+        .filter_map(|c| c.get("videoRenderer"))
+        .filter_map(|r| {
+            let id = r["videoId"].as_str()?.to_string();
+            let channel = runs(&r["ownerText"]).first().map(|c| ArtistRef { name: c["text"].as_str().unwrap_or_default().to_string(), id: browse_id(&c["navigationEndpoint"]) });
+            Some(MusicItem {
+                kind: ItemKind::Video,
+                id,
+                title: text(&r["title"]),
+                subtitle: text(&r["ownerText"]),
+                artists: channel.into_iter().collect(),
+                album: None,
+                thumbnail: thumbnail(&r["thumbnail"]),
+                wide: true,
+                duration_sec: parse_duration(&text(&r["lengthText"])),
+                explicit: false,
+            })
+        })
+        .collect()
+}
+
 pub fn suggestions(v: &Value) -> Suggestions {
     let mut out = Suggestions::default();
     for section in arr(&v["contents"]) {

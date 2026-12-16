@@ -877,6 +877,16 @@ impl Anora {
                 div().into_any_element(),
             ));
         }
+        // Extensions that come with Anora, offered until they're added.
+        let bundled = std::env::current_exe().ok().and_then(|exe| Some(exe.parent()?.join("extensions").join("internet-archive.anp"))).filter(|p| p.is_file());
+        if let Some(path) = bundled.filter(|_| !self.plugins.iter().any(|p| p.manifest.id == "internet-archive")) {
+            rows.push(row(
+                self,
+                "Internet Archive",
+                "Comes with Anora. Free music from archive.org: live concerts, old records and Creative Commons releases. Plays straight away, and downloads the original file, lossless when the uploader shared it that way.",
+                pill_button("ext-archive", Some("plus"), "Add", false, self, move |a, _, cx| a.install_plugin_file(path.clone(), cx), cx).into_any_element(),
+            ));
+        }
         rows.push(row(
             self,
             "Add an extension",
@@ -1065,7 +1075,14 @@ impl Anora {
             ));
         }
         let window_group = (!window_rows.is_empty()).then(|| group(self, "Window", window_rows));
+        let auto_update = !d.manual_updates;
         window_group.into_iter().chain([group(self, "Desktop", vec![
+            row(
+                self,
+                "Update automatically",
+                "Anora installs new versions by itself, waiting until nothing is playing. Turn it off to choose when to update.",
+                switch("auto-update", auto_update, self, |a, on, cx| a.update_settings(cx, |s| s.desktop.manual_updates = !on), cx),
+            ),
             row(self, "Data folder", &dir.to_string_lossy(), pill_button("data-open", Some("folder-open"), "Open", false, self, move |_, _, _| {
                 let _ = crate::services::open_url(&open_dir.to_string_lossy());
             }, cx).into_any_element()),

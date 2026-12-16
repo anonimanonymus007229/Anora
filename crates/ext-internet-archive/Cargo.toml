@@ -1,0 +1,17 @@
+[package]
+name = "ext-internet-archive"
+description = "Anora extension: free music from the Internet Archive (archive.org)"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[[bin]]
+name = "internet-archive"
+path = "src/main.rs"
+
+[dependencies]
+anyhow = "1.0.105"
+providers = { path = "../providers" }
+serde_json = "1.0.157"
+ureq = { version = "2", features = ["json"] }
+url = "2.5.9"

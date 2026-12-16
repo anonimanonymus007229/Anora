@@ -536,6 +536,9 @@ pub struct DesktopSettings {
     pub close_to_tray: bool,
     pub start_minimized: bool,
     pub media_keys: bool,
+    /// Updates wait for a click instead of installing themselves (off by
+    /// default: Anora updates itself between songs).
+    pub manual_updates: bool,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]

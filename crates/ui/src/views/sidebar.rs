@@ -61,6 +61,7 @@ impl Anora {
             ("nav-search", "Search", Route::Search { query: self.last_search() }),
             ("nav-home", "Home", Route::Home),
             ("nav-new", "New", Route::New),
+            ("nav-music-videos", "YouTube", Route::YouTube { query: self.fields["youtube_search"].read(cx).value().trim().to_string() }),
         ] {
             let selected = route.same_section(&target);
             items.push(row(format!("nav-{label}").into(), nav_glyph(icon_name, selected), label.into(), selected, target, cx));

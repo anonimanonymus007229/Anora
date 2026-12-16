@@ -70,6 +70,10 @@ impl Anora {
             Page::SpotifyHome(lists) => self.spotify_home(lists, cx),
             Page::SpotifyPlaylist { playlist, tracks, matching } => self.spotify_playlist(playlist, tracks, *matching, cx),
             Page::AnoraPlaylist { id, name, tracks } => self.anora_playlist_view(*id, name, tracks, cx),
+            Page::YouTube(tracks) => {
+                let query = if let Route::YouTube { query } = &route { query.clone() } else { String::new() };
+                self.youtube_view(&query, tracks, cx)
+            }
             Page::Wrapped(w) => self.wrapped_view(w, cx),
         };
         self.pages.entry(key).or_insert(page);
@@ -214,6 +218,40 @@ impl Anora {
             .when_some(tracks, |d, t| d.child(t))
             .when_some(grid_el, |d, g| d.child(g))
             .children(shelves)
+            .into_any_element()
+    }
+
+    /// The YouTube tab: a search box over all of YouTube, then its videos as songs.
+    fn youtube_view(&mut self, query: &str, tracks: &[Track], cx: &mut Context<Self>) -> AnyElement {
+        let p = self.palette;
+        let input = self.fields["youtube_search"].clone();
+        let list = if tracks.is_empty() {
+            if query.is_empty() {
+                empty_state(self, "search", "Search YouTube", "Everything on YouTube, including music YouTube Music doesn't have: unreleased songs, live sets, covers and remixes.")
+            } else {
+                empty_state(self, "search", "No Results", "Try a different search.")
+            }
+        } else {
+            let ctx = RowContext { id: "youtube", tracks: Rc::new(self.filter_explicit(tracks)), source: Anora::source("YouTube", SourceType::Search, None), show_art: true, show_album: false, numbered: false };
+            track_list(self, &ctx, cx).into_any_element()
+        };
+        div()
+            .flex()
+            .flex_col()
+            .child(page_title(self, "YouTube".to_string()))
+            .child(
+                div().w(px(492.0)).max_w_full().pb(px(20.0)).child(
+                    gpui_kit::component::input::Input::new(&input)
+                        .prefix(svg_icon("search", 15.0, p.secondary))
+                        .cleanable(true)
+                        .h(px(38.0))
+                        .rounded(px(1000.0))
+                        .ty(ty::BODY)
+                        .border_color(p.search_border)
+                        .bg(p.page_bg),
+                ),
+            )
+            .child(list)
             .into_any_element()
     }
 

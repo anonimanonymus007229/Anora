@@ -98,6 +98,8 @@ pub enum Page {
     SpotifyHome(Vec<SpotifyPlaylist>),
     SpotifyPlaylist { playlist: SpotifyPlaylist, tracks: Vec<Track>, matching: bool },
     AnoraPlaylist { id: i64, name: String, tracks: Vec<Track> },
+    /// Plain YouTube's search results (`Route::YouTube`).
+    YouTube(Vec<Track>),
     Wrapped(Box<storage::wrapped::Wrapped>),
 }
 
@@ -409,6 +411,7 @@ impl Anora {
             ("region", "Region, e.g. US"),
             ("sleep_custom", "Minutes (5–240)"),
             ("anora_playlist_name", "Playlist name"),
+            ("youtube_search", "Search all of YouTube"),
             ("list_search", "Search songs"),
             ("settings_search", "Search settings"),
         ] {
@@ -417,6 +420,14 @@ impl Anora {
                 subs.push(cx.subscribe_in(&input, window, move |this: &mut Anora, _, ev: &InputEvent, _, cx| {
                     if matches!(ev, InputEvent::PressEnter { .. }) {
                         this.search_plugin(cx);
+                    }
+                }));
+            }
+            if key == "youtube_search" {
+                subs.push(cx.subscribe_in(&input, window, |this: &mut Anora, input, ev: &InputEvent, _, cx| {
+                    if matches!(ev, InputEvent::PressEnter { .. }) {
+                        let query = input.read(cx).value().trim().to_string();
+                        this.navigate(Route::YouTube { query }, cx);
                     }
                 }));
             }
@@ -898,22 +909,32 @@ impl Anora {
             cx.background_executor().timer(Duration::from_secs(8)).await;
             loop {
                 let found = cx.background_executor().spawn(async { crate::updater::check() }).await;
-                let ok = this.update(cx, |this, cx| match found {
-                    Ok(Some(r)) => {
-                        let dismissed = this.update_dismissed.as_deref() == Some(r.version.as_str());
-                        if this.update.is_none() && !dismissed {
-                            log::info!("update {} available", r.version);
-                            this.update = Some(UpdateOffer { release: r, state: UpdateState::Offered });
-                            cx.notify();
+                let waiting = this.update(cx, |this, cx| {
+                    match found {
+                        Ok(Some(r)) => {
+                            let dismissed = this.update_dismissed.as_deref() == Some(r.version.as_str());
+                            if this.update.is_none() && !dismissed {
+                                log::info!("update {} available", r.version);
+                                this.update = Some(UpdateOffer { release: r, state: UpdateState::Offered });
+                                cx.notify();
+                            }
                         }
+                        Ok(None) => {}
+                        Err(e) => log::info!("update check: {e:#}"),
                     }
-                    Ok(None) => {}
-                    Err(e) => log::info!("update check: {e:#}"),
+                    // Automatic updates install between songs, never over one.
+                    let offered = this.update.as_ref().is_some_and(|u| matches!(u.state, UpdateState::Offered));
+                    if offered && !this.settings.desktop.manual_updates {
+                        if this.is_playing() {
+                            return true;
+                        }
+                        this.start_update(cx);
+                    }
+                    false
                 });
-                if ok.is_err() {
-                    return;
-                }
-                cx.background_executor().timer(Duration::from_secs(6 * 3600)).await;
+                let Ok(waiting) = waiting else { return };
+                let wait = if waiting { 5 * 60 } else { 6 * 3600 };
+                cx.background_executor().timer(Duration::from_secs(wait)).await;
             }
         })
         .detach();
@@ -1306,6 +1327,8 @@ impl Anora {
                     )
                 }
             },
+            Route::YouTube { query } if query.is_empty() => self.bg(cx, || Ok(Page::YouTube(Vec::new())), finish),
+            Route::YouTube { query } => self.bg(cx, move || Ok(Page::YouTube(yt.youtube_search(&query)?.iter().filter_map(|i| i.as_track()).collect())), finish),
             Route::AnoraPlaylist { id } => self.bg(
                 cx,
                 move || {

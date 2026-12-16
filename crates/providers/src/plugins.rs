@@ -90,6 +90,12 @@ pub struct PluginProvider {
     pub has_search: bool,
     #[serde(default)]
     pub has_download: bool,
+    /// Plays its songs without downloading them first (`stream`).
+    #[serde(default)]
+    pub has_stream: bool,
+    /// Finds timed lyrics (`lyrics`).
+    #[serde(default)]
+    pub has_lyrics: bool,
     #[serde(default, deserialize_with = "de_null_vec")]
     pub quality_options: Vec<PluginQualityOption>,
 }
@@ -154,6 +160,13 @@ pub struct PluginDownloadRequest {
     pub source_provider: String,
     pub item_id: String,
     pub extra: Value,
+}
+
+/// Where an extension's song plays from (`PluginRuntime::stream`).
+#[derive(Clone, Debug, PartialEq)]
+pub enum PluginStream {
+    Url(String),
+    File(PathBuf),
 }
 
 #[derive(Clone, Debug)]
@@ -370,6 +383,28 @@ impl PluginRuntime {
         Ok(PluginDownloadOutcome {
             file_path: PathBuf::from(file_path),
         })
+    }
+
+    /// Where to play `track` from without downloading it: a link, or a file
+    /// the extension made. `{"url": …}` or `{"file_path": …}`.
+    pub fn stream(&self, provider_id: &str, track: &PluginTrack) -> Result<PluginStream> {
+        let val = self.call("stream", json!({ "provider_id": provider_id, "track": track }))?;
+        if let Some(url) = val["url"].as_str().filter(|s| s.starts_with("https://") || s.starts_with("http://")) {
+            return Ok(PluginStream::Url(url.to_string()));
+        }
+        match val["file_path"].as_str().filter(|s| !s.is_empty()) {
+            Some(p) => Ok(PluginStream::File(PathBuf::from(p))),
+            None => bail!("the extension gave nothing to play"),
+        }
+    }
+
+    /// Timed lyrics as LRC text, or None when it has none for this song.
+    pub fn lyrics(&self, provider_id: &str, title: &str, artist: &str, album: Option<&str>, duration_ms: u64) -> Result<Option<String>> {
+        let val = self.call(
+            "lyrics",
+            json!({ "provider_id": provider_id, "title": title, "artist": artist, "album": album, "duration_ms": duration_ms }),
+        )?;
+        Ok(val["lrc"].as_str().filter(|s| !s.trim().is_empty()).map(String::from))
     }
 
     pub fn complete_verification(&self, provider_id: &str, grant: &str) -> Result<()> {

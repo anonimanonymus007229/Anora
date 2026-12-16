@@ -1201,6 +1201,21 @@ impl Anora {
         );
     }
 
+    /// The extension to play an extension song from directly, when its provider streams.
+    pub fn plugin_stream_for(&self, track: &Track) -> Option<(Arc<providers::plugins::PluginRuntime>, providers::plugins::PluginTrack)> {
+        let (plugin_id, pt) = self.plugin_tracks.get(&track.video_id)?;
+        let plugin = self.plugins.iter().find(|p| &p.manifest.id == plugin_id)?;
+        plugin.providers.iter().any(|pr| pr.id == pt.provider_id && pr.enabled && pr.has_stream).then(|| (plugin.runtime.clone(), pt.clone()))
+    }
+
+    /// Extension providers that find lyrics, as (extension, provider id).
+    pub fn plugin_lyrics_sources(&self) -> Vec<(Arc<providers::plugins::PluginRuntime>, String)> {
+        self.plugins
+            .iter()
+            .flat_map(|p| p.providers.iter().filter(|pr| pr.enabled && pr.has_lyrics).map(|pr| (p.runtime.clone(), pr.id.clone())))
+            .collect()
+    }
+
     pub fn plugin_track_to_track(&mut self, plugin_id: &str, t: &providers::plugins::PluginTrack) -> Track {
         let video_id = format!("plugin:{}:{}:{}", plugin_id, t.provider_id, t.id);
         self.plugin_tracks.insert(video_id.clone(), (plugin_id.to_string(), t.clone()));

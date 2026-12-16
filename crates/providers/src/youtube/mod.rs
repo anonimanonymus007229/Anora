@@ -353,6 +353,24 @@ impl YouTube {
         Ok(parse::search(&self.call_anonymous("search", body)?))
     }
 
+    /// Searches all of YouTube, not just YouTube Music: as the WEB client on
+    /// www.youtube.com, videos only, anonymous.
+    pub fn youtube_search(&self, query: &str) -> Result<Vec<MusicItem>> {
+        const WEB_VERSION: &str = "2.20250219.01.00";
+        const ORIGIN: &str = "https://www.youtube.com";
+        let mut context = self.context();
+        context["client"]["clientName"] = json!("WEB");
+        context["client"]["clientVersion"] = json!(WEB_VERSION);
+        // "EgIQAQ==": the Videos filter, so channels and playlists stay out.
+        let body = json!({ "context": context, "query": query, "params": "EgIQAQ==" });
+        let headers = [("Origin", ORIGIN), ("Referer", "https://www.youtube.com/"), ("X-YouTube-Client-Name", "1"), ("X-YouTube-Client-Version", WEB_VERSION)];
+        let resp = http::post_json(&format!("{ORIGIN}/youtubei/v1/search?prettyPrint=false"), &headers, &body).context("youtube search")?;
+        if let Some(err) = resp.get("error") {
+            bail!("YouTube: {}", err["message"].as_str().unwrap_or("request refused"));
+        }
+        Ok(parse::youtube_videos(&resp))
+    }
+
     pub fn suggestions(&self, input: &str) -> Result<Suggestions> {
         Ok(parse::suggestions(&self.call_anonymous("music/get_search_suggestions", json!({ "input": input }))?))
     }
@@ -499,6 +517,26 @@ impl SearchFilter {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn youtube_search_reads_videos() {
+        let v = json!({"contents": {"twoColumnSearchResultsRenderer": {"primaryContents": {"sectionListRenderer": {"contents": [{"itemSectionRenderer": {"contents": [
+            {"videoRenderer": {"videoId": "abc123", "title": {"runs": [{"text": "Stupid (unreleased)"}]}, "ownerText": {"runs": [{"text": "Kai Angel", "navigationEndpoint": {"browseEndpoint": {"browseId": "UCx"}}}]}, "lengthText": {"simpleText": "2:41"}, "thumbnail": {"thumbnails": [{"url": "https://i.ytimg.com/vi/abc123/hq720.jpg", "width": 720, "height": 404}]}}},
+            {"shelfRenderer": {}}
+        ]}}]}}}}});
+        let items = parse::youtube_videos(&v);
+        assert_eq!(items.len(), 1);
+        let t = items[0].as_track().unwrap();
+        assert_eq!((t.video_id.as_str(), t.title.as_str(), t.artists[0].name.as_str(), t.duration_sec), ("abc123", "Stupid (unreleased)", "Kai Angel", Some(161)));
+    }
+
+    #[test]
+    #[ignore = "live: searches youtube.com"]
+    fn youtube_search_live() {
+        let found = YouTube::new("en", "US").youtube_search("kai angel stupid").unwrap();
+        assert!(found.len() >= 5, "{} results", found.len());
+        assert!(found.iter().all(|i| !i.id.is_empty() && i.duration_sec.is_some()));
+    }
 
     #[test]
     fn song_titles() {
