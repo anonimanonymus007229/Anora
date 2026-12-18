@@ -250,9 +250,6 @@ pub fn track_menu(menu: PopupMenu, track: &Track, app: WeakEntity<Anora>, cx: &A
             track,
             |a, t, cx| a.toggle_like(t.video_id, cx),
         ));
-        if a.yt.signed_in() {
-            m = m.item(item("Add to Playlist…", "list-plus", track, |a, t, cx| a.open_add_to_playlist(t, cx)));
-        }
         m = m.item(if downloaded {
             item("Remove Download", "trash", track, |a, t, cx| a.remove_download(&t, cx))
         } else {
@@ -269,6 +266,12 @@ pub fn track_menu(menu: PopupMenu, track: &Track, app: WeakEntity<Anora>, cx: &A
     // Anora playlists take any song: YouTube Music, Spotify matches, downloads, files.
     if !track.video_id.starts_with("spotify:") {
         m = m.separator().item(item("Add to Anora Playlist…", "list-plus", track, |a, t, cx| a.open_add_to_anora_playlist(t, cx)));
+    }
+    // Any song can go in a YouTube Music playlist: non-YouTube ones as their match there.
+    if a.yt.signed_in() {
+        m = m.item(item("Add to YouTube Music Playlist…", "list-plus", track, |a, t, cx| a.open_add_to_playlist(t, cx)));
+    }
+    if !track.video_id.starts_with("spotify:") {
         if let state::ui::Route::AnoraPlaylist { id } = a.route().clone() {
             let (t, e) = (track.video_id.clone(), app.clone());
             m = m.item(PopupMenuItem::new("Remove from This Playlist").icon(Icon::empty().path(icon("trash"))).on_click(move |_, _, cx| {
@@ -276,6 +279,26 @@ pub fn track_menu(menu: PopupMenu, track: &Track, app: WeakEntity<Anora>, cx: &A
                 let _ = e.update(cx, |this, cx| this.remove_from_anora_playlist(id, &t, cx));
             }));
         }
+    }
+    // Extensions' own commands for this song (a provider's `actions`).
+    let actions: Vec<(String, String, String, String)> = a
+        .plugins
+        .iter()
+        .flat_map(|pl| {
+            pl.providers.iter().filter(|pr| pr.enabled).flat_map(move |pr| {
+                pr.actions.iter().map(move |ac| (pl.manifest.id.clone(), pr.id.clone(), ac.id.clone(), format!("{}: {}", pr.label(), ac.label)))
+            })
+        })
+        .collect();
+    if !actions.is_empty() {
+        m = m.separator();
+    }
+    for (plugin_id, provider_id, action_id, label) in actions {
+        let (t, e) = (track.clone(), app.clone());
+        m = m.item(PopupMenuItem::new(label).icon(Icon::empty().path(icon("sparkles"))).on_click(move |_, _, cx| {
+            let (pl, pr, ac, t) = (plugin_id.clone(), provider_id.clone(), action_id.clone(), t.clone());
+            let _ = e.update(cx, |this, cx| this.run_plugin_action(pl, pr, ac, t, cx));
+        }));
     }
     m = m.separator();
     if let Some(album) = track.album.as_ref().and_then(|al| al.id.clone()) {

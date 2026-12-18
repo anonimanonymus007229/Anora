@@ -132,6 +132,7 @@ pub enum LyricsState {
 pub enum PluginTab {
     #[default]
     Providers,
+    Playlists,
     Downloaded,
 }
 
@@ -250,6 +251,11 @@ pub struct Anora {
     pub plugin_dl_quality: Option<String>,
     pub plugin_tab: PluginTab,
     pub plugin_downloaded: Vec<Track>,
+    /// An extension's playlists: (extension id, [(provider id, playlist)]).
+    pub plugin_playlists: Option<(String, Vec<(String, providers::plugins::PluginPlaylist)>)>,
+    /// The extension playlist open on its page: (extension id, playlist, songs).
+    pub plugin_playlist_open: Option<(String, providers::plugins::PluginPlaylist, Vec<providers::plugins::PluginTrack>)>,
+    pub plugin_playlists_loading: bool,
     pub devices: Vec<String>,
     pub toasts: Vec<(bool, String)>,
     /// A newer release, offered bottom left.
@@ -394,7 +400,7 @@ impl Anora {
         for (key, placeholder) in [
             ("library_folder", "Add a folder path, e.g. C:\\Users\\you\\Music"),
             ("download_folder", "Download folder"),
-            ("plugin_file", "Path to extension file (.anp), e.g. C:\\path\\to\\extension.anp"),
+            ("plugin_file", "Path to an extension (.anp, .py or .js)"),
             ("plugin_search", "Search with selected plugin provider…"),
             ("plugin_grant", "Paste verification grant or callback URL"),
             ("module_url", "Module URL"),
@@ -525,6 +531,9 @@ impl Anora {
             plugin_dl_quality: None,
             plugin_tab: PluginTab::Providers,
             plugin_downloaded: Vec::new(),
+            plugin_playlists: None,
+            plugin_playlist_open: None,
+            plugin_playlists_loading: false,
             devices: audio::output_devices(),
             toasts: Vec::new(),
             update: None,
@@ -1379,12 +1388,29 @@ impl Anora {
                     if !still {
                         return;
                     }
-                    let s = cx.background_executor().spawn(async move { yt.suggestions(&text) }).await;
+                    // YouTube sometimes fails or answers a quick burst with nothing: ask once more.
+                    let s = cx
+                        .background_executor()
+                        .spawn(async move {
+                            match yt.suggestions(&text) {
+                                Ok(s) if !s.queries.is_empty() || !s.items.is_empty() => Ok(s),
+                                _ => {
+                                    std::thread::sleep(Duration::from_millis(400));
+                                    yt.suggestions(&text)
+                                }
+                            }
+                        })
+                        .await;
                     let _ = this.update(cx, |this, cx| {
-                        if this.suggest_seq == seq {
-                            this.suggestions = s.ok();
-                            cx.notify();
+                        if this.suggest_seq != seq {
+                            return;
                         }
+                        // On a failure the last suggestions stay up rather than vanishing.
+                        match s {
+                            Ok(s) => this.suggestions = Some(s),
+                            Err(e) => log::info!("search suggestions: {e:#}"),
+                        }
+                        cx.notify();
                     });
                 })
                 .detach();
@@ -1578,6 +1604,9 @@ impl Anora {
     pub fn toggle_like(&mut self, video_id: String, cx: &mut Context<Self>) {
         let liked = !self.liked.contains(&video_id);
         if liked {
+            if let Some(e) = self.player.queue.iter().find(|e| e.track.video_id == video_id) {
+                self.notify_extensions("track_liked", &e.track.clone());
+            }
             self.liked.insert(video_id.clone());
         } else {
             self.liked.remove(&video_id);

@@ -850,12 +850,15 @@ impl Anora {
                 db.prune_local(|p| seen.contains(p) || std::path::Path::new(p).starts_with(&download_dir))?;
                 Ok(report)
             },
-            |this, res, _| {
+            |this, res, cx| {
                 this.scan_status = Some(match res {
                     Ok(r) => format!("{} files, {} updated", r.seen, r.updated),
                     Err(e) => format!("Scan failed: {e:#}"),
                 });
-                this.pages.retain(|k, _| !k.contains("Local"));
+                // Local files show on many pages (albums, artists, songs, playlists), each
+                // holding the old paths: drop them all and reload the one on screen.
+                this.pages.clear();
+                this.ensure_page(cx);
             },
         );
         cx.notify();
@@ -1070,7 +1073,7 @@ impl Anora {
             files: true,
             directories: false,
             multiple: false,
-            prompt: Some("Choose an Anora Extension (.anp)".into()),
+            prompt: Some("Choose an Anora Extension (.anp, .py or .js)".into()),
         });
         cx.spawn(async move |this, cx| {
             let Ok(Ok(Some(paths))) = picked.await else { return };
@@ -1227,12 +1230,135 @@ impl Anora {
 
     /// The extension to play an extension song from directly, when its provider streams.
     pub fn plugin_stream_for(&self, track: &Track) -> Option<(Arc<providers::plugins::PluginRuntime>, providers::plugins::PluginTrack)> {
-        let (plugin_id, pt) = self.plugin_tracks.get(&track.video_id)?;
-        let plugin = self.plugins.iter().find(|p| &p.manifest.id == plugin_id)?;
-        plugin.providers.iter().any(|pr| pr.id == pt.provider_id && pr.enabled && pr.has_stream).then(|| (plugin.runtime.clone(), pt.clone()))
+        // Songs from an earlier run (saved in an Anora playlist, the queue) are
+        // rebuilt from their id: `plugin:<extension>:<provider>:<track id>`.
+        let (plugin_id, pt) = match self.plugin_tracks.get(&track.video_id) {
+            Some((id, pt)) => (id.clone(), pt.clone()),
+            None => {
+                let mut parts = track.video_id.strip_prefix("plugin:")?.splitn(3, ':');
+                let (plugin_id, provider_id, id) = (parts.next()?, parts.next()?, parts.next()?);
+                let pt = providers::plugins::PluginTrack {
+                    id: id.into(),
+                    name: track.title.clone(),
+                    artists: track.artist_line(),
+                    album_name: track.album.as_ref().map(|a| a.name.clone()).unwrap_or_default(),
+                    duration_ms: track.duration_sec.map(|d| i64::from(d) * 1000).unwrap_or(0),
+                    cover_url: track.thumbnail.clone().unwrap_or_default(),
+                    provider_id: provider_id.into(),
+                    explicit: track.explicit,
+                    ..Default::default()
+                };
+                (plugin_id.to_string(), pt)
+            }
+        };
+        let plugin = self.plugins.iter().find(|p| p.manifest.id == plugin_id)?;
+        plugin.providers.iter().any(|pr| pr.id == pt.provider_id && pr.enabled && pr.has_stream).then(|| (plugin.runtime.clone(), pt))
     }
 
     /// Extension providers that find lyrics, as (extension, provider id).
+    /// Every enabled provider that plays songs (`has_stream` with search), for
+    /// songs YouTube won't play.
+    pub fn plugin_streamers(&self) -> Vec<(Arc<providers::plugins::PluginRuntime>, String)> {
+        self.plugins
+            .iter()
+            .flat_map(|p| p.providers.iter().filter(|pr| pr.enabled && pr.has_stream && pr.has_search).map(|pr| (p.runtime.clone(), pr.id.clone())))
+            .collect()
+    }
+
+    /// Tells the extensions that asked for `kind` (manifest `events`), off the UI thread.
+    pub fn notify_extensions(&self, kind: &'static str, track: &Track) {
+        let targets: Vec<_> = self.plugins.iter().filter(|p| p.manifest.events.iter().any(|e| e == kind)).map(|p| p.runtime.clone()).collect();
+        if targets.is_empty() {
+            return;
+        }
+        let t = extension_track(track);
+        std::thread::spawn(move || {
+            for rt in targets {
+                if let Err(e) = rt.event(kind, &t) {
+                    log::info!("extension {} event {kind}: {e:#}", rt.manifest.id);
+                }
+            }
+        });
+    }
+
+    /// Runs a provider's song-menu action and shows what it answers.
+    pub fn run_plugin_action(&mut self, plugin_id: String, provider_id: String, action_id: String, track: Track, cx: &mut Context<Self>) {
+        let Some(rt) = self.plugins.iter().find(|p| p.manifest.id == plugin_id).map(|p| p.runtime.clone()) else { return };
+        let t = extension_track(&track);
+        self.bg(cx, move || rt.action(&provider_id, &action_id, &t), |this, res, _| match res {
+            Ok(r) => {
+                if !r.open_url.is_empty() && (r.open_url.starts_with("https://") || r.open_url.starts_with("http://")) {
+                    let _ = open::that(&r.open_url);
+                }
+                if !r.message.is_empty() {
+                    this.toast(r.message);
+                }
+            }
+            Err(e) => this.toast_error(format!("{e:#}")),
+        });
+    }
+
+    /// Lists the playlists of every enabled provider of `plugin_id` that has them.
+    pub fn load_plugin_playlists(&mut self, plugin_id: String, cx: &mut Context<Self>) {
+        let Some(pl) = self.plugins.iter().find(|p| p.manifest.id == plugin_id) else { return };
+        let rt = pl.runtime.clone();
+        let provs: Vec<String> = pl.providers.iter().filter(|pr| pr.enabled && pr.has_playlists).map(|pr| pr.id.clone()).collect();
+        self.plugin_playlists = None;
+        self.plugin_playlist_open = None;
+        self.plugin_playlists_loading = true;
+        self.bg(
+            cx,
+            move || -> Result<Vec<(String, providers::plugins::PluginPlaylist)>> {
+                let mut all = Vec::new();
+                for prov in provs {
+                    all.extend(rt.playlists(&prov)?.into_iter().map(|p| (prov.clone(), p)));
+                }
+                Ok(all)
+            },
+            move |this, res, _| {
+                this.plugin_playlists_loading = false;
+                match res {
+                    Ok(list) => this.plugin_playlists = Some((plugin_id, list)),
+                    Err(e) => this.toast_error(format!("Couldn't list playlists: {e:#}")),
+                }
+            },
+        );
+        cx.notify();
+    }
+
+    /// Opens one of an extension's playlists.
+    pub fn open_plugin_playlist(&mut self, plugin_id: String, provider_id: String, playlist: providers::plugins::PluginPlaylist, cx: &mut Context<Self>) {
+        let Some(rt) = self.plugins.iter().find(|p| p.manifest.id == plugin_id).map(|p| p.runtime.clone()) else { return };
+        self.plugin_playlists_loading = true;
+        let (prov, id) = (provider_id.clone(), playlist.id.clone());
+        self.bg(cx, move || rt.playlist_tracks(&prov, &id), move |this, res, _| {
+            this.plugin_playlists_loading = false;
+            match res {
+                Ok(tracks) => this.plugin_playlist_open = Some((plugin_id, playlist, tracks)),
+                Err(e) => this.toast_error(format!("Couldn't open the playlist: {e:#}")),
+            }
+        });
+        cx.notify();
+    }
+
+    /// Saves the open extension playlist as an Anora playlist of the same name.
+    pub fn import_plugin_playlist(&mut self, cx: &mut Context<Self>) {
+        let Some((plugin_id, pl, tracks)) = self.plugin_playlist_open.clone() else { return };
+        let id = match self.db.create_anora_playlist(&pl.name) {
+            Ok(id) => id,
+            Err(e) => return self.toast_error(format!("{e:#}")),
+        };
+        for t in &tracks {
+            let track = self.plugin_track_to_track(&plugin_id, t);
+            if let Err(e) = self.db.add_to_anora_playlist(id, &track) {
+                return self.toast_error(format!("{e:#}"));
+            }
+        }
+        self.toast(format!("Saved “{}” with {} songs", pl.name, tracks.len()));
+        self.refresh_anora_playlists(cx);
+        self.navigate(Route::AnoraPlaylist { id }, cx);
+    }
+
     pub fn plugin_lyrics_sources(&self) -> Vec<(Arc<providers::plugins::PluginRuntime>, String)> {
         self.plugins
             .iter()
@@ -1852,4 +1978,16 @@ mod transfer_tests {
         let tracks = vec![song("dQw4w9WgXcQ"), song("local:C:/a.flac"), song("spotify:1"), missing, song("dQw4w9WgXcQ"), song("x1")];
         assert_eq!(super::youtube_ids(&tracks), ["dQw4w9WgXcQ", "x1"]);
     }
+}
+
+/// Anora's song as extensions see it in `event` and `action`.
+fn extension_track(t: &Track) -> serde_json::Value {
+    serde_json::json!({
+        "video_id": t.video_id,
+        "title": t.title,
+        "artist": t.artist_line(),
+        "album": t.album.as_ref().map(|a| a.name.clone()),
+        "duration_ms": t.duration_sec.map(|d| u64::from(d) * 1000),
+        "file_path": t.local_path,
+    })
 }

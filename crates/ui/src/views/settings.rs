@@ -814,8 +814,8 @@ impl Anora {
         top.push(row(
             self,
             "Add an extension",
-            "Choose an Anora extension file (.anp). Anora copies it into its data folder so you can delete the original file afterwards.",
-            pill_button("ext-browse", Some("folder-open"), "Choose File (.anp)…", true, self, |a, _, cx| a.choose_plugin_file(cx), cx).into_any_element(),
+            "Choose an Anora extension: a program (.anp), or a Python (.py) or JavaScript (.js) script. Anora copies it into its data folder so you can delete the original afterwards. How to write one: anora website › Extensions.",
+            pill_button("ext-browse", Some("folder-open"), "Choose Extension…", true, self, |a, _, cx| a.choose_plugin_file(cx), cx).into_any_element(),
         ));
 
         // Then every extension: on, off (not loaded, kept), or failed to load.

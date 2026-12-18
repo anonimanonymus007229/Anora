@@ -1,9 +1,12 @@
 //! Generic external plugin host (newline-delimited JSON-RPC over stdio).
 //!
-//! Any standalone plugin executable can be loaded by path. Anora knows
-//! nothing about the plugin's internals, APIs, or protocols — the plugin
-//! advertises its own manifest, providers, qualities, search, and download
-//! capabilities.
+//! Any standalone plugin can be loaded by path: a program (`.anp`), or a
+//! Python (`.py`) or Node.js (`.js`, `.mjs`) script run by that interpreter.
+//! Anora knows nothing about the plugin's internals, APIs, or protocols — the
+//! plugin advertises its own manifest, providers, qualities and what each
+//! provider can do: search, download, stream, lyrics, playlists, song-menu
+//! actions, and which player events it wants to hear about.
+//! The protocol is documented in `docs/EXTENSIONS.md`.
 
 use std::io::{BufRead, BufReader, Write};
 use std::path::{Path, PathBuf};
@@ -56,6 +59,45 @@ pub struct PluginManifest {
     pub config_hint: String,
     #[serde(default, deserialize_with = "de_null_str")]
     pub default_config_dir: String,
+    /// Player events sent to `event` (see `EVENTS`); empty, none.
+    #[serde(default, deserialize_with = "de_null_vec")]
+    pub events: Vec<String>,
+}
+
+/// The player events an extension can ask for in its manifest's `events`.
+pub const EVENTS: [&str; 5] = ["track_started", "track_paused", "track_resumed", "track_finished", "track_liked"];
+
+/// A command a provider adds to every song's menu (`action`).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PluginAction {
+    #[serde(default, deserialize_with = "de_null_str")]
+    pub id: String,
+    #[serde(default, deserialize_with = "de_null_str")]
+    pub label: String,
+}
+
+/// One of a provider's playlists (`playlists`).
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PluginPlaylist {
+    #[serde(default, deserialize_with = "de_null_str")]
+    pub id: String,
+    #[serde(default, deserialize_with = "de_null_str")]
+    pub name: String,
+    #[serde(default, deserialize_with = "de_null_str")]
+    pub description: String,
+    #[serde(default, deserialize_with = "de_null_str")]
+    pub cover_url: String,
+    #[serde(default, deserialize_with = "de_null_i64")]
+    pub track_count: i64,
+}
+
+/// What an action asks Anora to do afterwards: say something, open a page.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Deserialize)]
+pub struct PluginActionResult {
+    #[serde(default, deserialize_with = "de_null_str")]
+    pub message: String,
+    #[serde(default, deserialize_with = "de_null_str")]
+    pub open_url: String,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -96,6 +138,12 @@ pub struct PluginProvider {
     /// Finds timed lyrics (`lyrics`).
     #[serde(default)]
     pub has_lyrics: bool,
+    /// Lists playlists (`playlists`, `playlist_tracks`) Anora can import.
+    #[serde(default)]
+    pub has_playlists: bool,
+    /// Commands added to the song menu (`action`).
+    #[serde(default, deserialize_with = "de_null_vec")]
+    pub actions: Vec<PluginAction>,
     #[serde(default, deserialize_with = "de_null_vec")]
     pub quality_options: Vec<PluginQualityOption>,
 }
@@ -232,25 +280,61 @@ fn prepare_plugin_binary(path: &Path, data_dir: &Path) -> Result<PathBuf> {
     Ok(cached)
 }
 
+/// The ways to start the extension at `path`, first choice first: a script
+/// by its interpreter (each one this OS might have), a program as itself.
+fn launchers(path: &Path, data_dir: &Path) -> Result<Vec<Vec<std::ffi::OsString>>> {
+    let ext = path.extension().and_then(|e| e.to_str()).unwrap_or("").to_lowercase();
+    let script = path.as_os_str().to_owned();
+    let with = |interp: &[&str]| -> Vec<std::ffi::OsString> { interp.iter().map(Into::into).chain([script.clone()]).collect() };
+    Ok(match ext.as_str() {
+        "py" if cfg!(windows) => vec![with(&["py", "-3"]), with(&["python"])],
+        "py" => vec![with(&["python3"]), with(&["python"])],
+        "js" | "mjs" | "cjs" => vec![with(&["node"])],
+        _ => vec![vec![prepare_plugin_binary(path, data_dir)?.into_os_string()]],
+    })
+}
+
+/// What to install for a script extension that wouldn't start.
+fn missing_interpreter(path: &Path) -> &'static str {
+    match path.extension().and_then(|e| e.to_str()).unwrap_or("").to_lowercase().as_str() {
+        "py" => "This extension is a Python script: install Python 3 from python.org",
+        "js" | "mjs" | "cjs" => "This extension is a JavaScript file: install Node.js from nodejs.org",
+        _ => "This extension couldn't be started",
+    }
+}
+
 impl PluginRuntime {
     pub fn spawn(path: &Path, data_dir: &Path, config_dir: Option<&str>) -> Result<(Arc<Self>, Vec<PluginProvider>)> {
         if !path.is_file() {
             bail!("Plugin file not found: {}", path.display());
         }
-        let exec_path = prepare_plugin_binary(path, data_dir)?;
-        let mut cmd = Command::new(&exec_path);
-        cmd.arg("--stdio")
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::inherit());
-        #[cfg(windows)]
-        {
-            use std::os::windows::process::CommandExt;
-            cmd.creation_flags(0x0800_0000);
+        let mut child = None;
+        for argv in launchers(path, data_dir)? {
+            let mut cmd = Command::new(&argv[0]);
+            cmd.args(&argv[1..])
+                .arg("--stdio")
+                .stdin(Stdio::piped())
+                .stdout(Stdio::piped())
+                .stderr(Stdio::inherit());
+            if let Some(dir) = path.parent() {
+                cmd.current_dir(dir);
+            }
+            #[cfg(windows)]
+            {
+                use std::os::windows::process::CommandExt;
+                cmd.creation_flags(0x0800_0000);
+            }
+            match cmd.spawn() {
+                Ok(c) => {
+                    child = Some(c);
+                    break;
+                }
+                // This interpreter isn't installed: try the next one.
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
+                Err(e) => return Err(e).with_context(|| format!("starting plugin {}", path.display())),
+            }
         }
-        let mut child = cmd
-            .spawn()
-            .with_context(|| format!("starting plugin {}", path.display()))?;
+        let Some(mut child) = child else { bail!("{}", missing_interpreter(path)) };
         let stdin = child.stdin.take().context("plugin stdin missing")?;
         let stdout = BufReader::new(child.stdout.take().context("plugin stdout missing")?);
         let io = Mutex::new(RpcIo { child, stdin, stdout });
@@ -407,11 +491,67 @@ impl PluginRuntime {
         Ok(val["lrc"].as_str().filter(|s| !s.trim().is_empty()).map(String::from))
     }
 
+    /// The provider's playlists, for importing into Anora.
+    pub fn playlists(&self, provider_id: &str) -> Result<Vec<PluginPlaylist>> {
+        Ok(serde_json::from_value(self.call("playlists", json!({ "provider_id": provider_id }))?)?)
+    }
+
+    /// The songs of one of `playlists`.
+    pub fn playlist_tracks(&self, provider_id: &str, playlist_id: &str) -> Result<Vec<PluginTrack>> {
+        let val = self.call("playlist_tracks", json!({ "provider_id": provider_id, "playlist_id": playlist_id }))?;
+        let mut tracks: Vec<PluginTrack> = serde_json::from_value(val)?;
+        for t in &mut tracks {
+            if t.provider_id.is_empty() {
+                t.provider_id = provider_id.to_string();
+            }
+        }
+        Ok(tracks)
+    }
+
+    /// Runs one of the provider's song-menu `actions` on `track` (Anora's
+    /// song: `video_id`, `title`, `artist`, `album`, `duration_ms`, `file_path`).
+    pub fn action(&self, provider_id: &str, action_id: &str, track: &Value) -> Result<PluginActionResult> {
+        let val = self.call("action", json!({ "provider_id": provider_id, "action_id": action_id, "track": track }))?;
+        Ok(serde_json::from_value(val).unwrap_or_default())
+    }
+
+    /// Tells the extension about a player event it asked for (`manifest.events`).
+    /// Its answer is ignored.
+    pub fn event(&self, kind: &str, track: &Value) -> Result<()> {
+        self.call("event", json!({ "type": kind, "track": track }))?;
+        Ok(())
+    }
+
     pub fn complete_verification(&self, provider_id: &str, grant: &str) -> Result<()> {
         self.call(
             "complete_verification",
             json!({ "provider_id": provider_id, "grant": grant }),
         )?;
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn scripts_start_with_their_interpreter() {
+        let dir = std::env::temp_dir();
+        let py = launchers(Path::new("ext.py"), &dir).unwrap();
+        assert_eq!(py[0].last().unwrap(), "ext.py");
+        assert!(py.iter().all(|argv| argv[0] != "ext.py"), "a script is never run as a program");
+        let js = launchers(Path::new("ext.MJS"), &dir).unwrap();
+        assert_eq!(js, vec![vec![std::ffi::OsString::from("node"), "ext.MJS".into()]]);
+    }
+
+    #[test]
+    fn new_abilities_parse_and_default_off() {
+        let p: PluginProvider = serde_json::from_str(r#"{"id":"a","has_playlists":true,"actions":[{"id":"x","label":"Do X"}]}"#).unwrap();
+        assert!(p.has_playlists && p.actions[0].label == "Do X");
+        let old: PluginProvider = serde_json::from_str(r#"{"id":"b","actions":null}"#).unwrap();
+        assert!(!old.has_playlists && old.actions.is_empty());
+        let m: PluginManifest = serde_json::from_str(r#"{"id":"m","events":["track_started"]}"#).unwrap();
+        assert_eq!(m.events, ["track_started"]);
     }
 }

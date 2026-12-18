@@ -32,10 +32,19 @@ struct Resolved {
 
 /// An extension song that can play without being downloaded: its extension and its details.
 type PluginSource = (Arc<providers::plugins::PluginRuntime>, providers::plugins::PluginTrack);
+/// Extension providers that play songs: the last place an age-restricted song is looked for.
+type Streamers = Vec<(Arc<providers::plugins::PluginRuntime>, String)>;
 
-fn resolve(yt: &YouTube, db: &Database, modules: &[ModuleEntry], module: Option<(ModuleEntry, ModuleTrack)>, plugin: Option<PluginSource>, track: &Track, local_everywhere: bool) -> Result<Resolved> {
+fn resolve(yt: &YouTube, db: &Database, modules: &[ModuleEntry], module: Option<(ModuleEntry, ModuleTrack)>, plugin: Option<PluginSource>, streamers: Streamers, track: &Track, local_everywhere: bool) -> Result<Resolved> {
     if let Some(path) = &track.local_path {
-        return Ok(local_file(path, track.duration_sec));
+        if std::path::Path::new(path).exists() {
+            return Ok(local_file(path, track.duration_sec));
+        }
+        // Moved or renamed since this list was loaded: the rescanned library's copy.
+        return match crate::services::LocalIndex::new(db).find_track(track).and_then(|f| f.local_path).filter(|p| std::path::Path::new(p).exists()) {
+            Some(p) => Ok(local_file(&p, track.duration_sec)),
+            None => bail!("This file isn't there any more. Rescan your folders in Local Files."),
+        };
     }
     // "Play my local files everywhere": the user's own file of this song.
     if local_everywhere && module.is_none() {
@@ -47,7 +56,7 @@ fn resolve(yt: &YouTube, db: &Database, modules: &[ModuleEntry], module: Option<
     if let Some((entry, mt)) = module {
         return resolve_module(entry, &mt);
     }
-    resolve_youtube(yt, db, modules, plugin, track)
+    resolve_youtube(yt, db, modules, plugin, streamers, track)
 }
 
 fn local_file(path: &str, duration_sec: Option<u32>) -> Resolved {
@@ -100,7 +109,7 @@ fn resolve_module(entry: ModuleEntry, mt: &ModuleTrack) -> Result<Resolved> {
     }
 }
 
-fn resolve_youtube(yt: &YouTube, db: &Database, modules: &[ModuleEntry], plugin: Option<PluginSource>, track: &Track) -> Result<Resolved> {
+fn resolve_youtube(yt: &YouTube, db: &Database, modules: &[ModuleEntry], plugin: Option<PluginSource>, streamers: Streamers, track: &Track) -> Result<Resolved> {
     if track.video_id.starts_with("spotify:") {
         bail!("Still finding this song on YouTube Music");
     }
@@ -117,17 +126,7 @@ fn resolve_youtube(yt: &YouTube, db: &Database, modules: &[ModuleEntry], plugin:
         }
     }
     if let Some((rt, pt)) = plugin {
-        let media = match rt.stream(&pt.provider_id, &pt)? {
-            providers::plugins::PluginStream::Url(url) => Media::Http { url, length: None },
-            providers::plugins::PluginStream::File(path) => Media::File(path),
-        };
-        return Ok(Resolved {
-            media,
-            loudness_db: None,
-            duration: track.duration_sec.map(f64::from),
-            stats: StreamStats { source: format!("Extension ({})", rt.manifest.name), ..Default::default() },
-            song: None,
-        });
+        return plugin_resolved(&rt, &pt, track.duration_sec);
     }
     let search_yt = if track.video_id.starts_with("plugin:") {
         let q = format!("{} {}", track.title, track.artist_line());
@@ -145,23 +144,50 @@ fn resolve_youtube(yt: &YouTube, db: &Database, modules: &[ModuleEntry], plugin:
     let s = match yt.resolve_stream(&playing.video_id) {
         Ok(s) => s,
         Err(e) if e.downcast_ref::<providers::youtube::player::Unplayable>().is_some_and(|u| u.age_gated) => {
+            // YouTube age-restricts uploads, not songs: another upload of it (the
+            // Topic channel's, the clean one) often plays.
+            if let Some((alt, s)) = unrestricted_upload(yt, playing) {
+                log::info!("{} is age-restricted; playing its other upload {}", playing.video_id, alt.video_id);
+                let mut r = youtube_resolved(s, &alt);
+                r.song = Some(alt);
+                return Ok(r);
+            }
+            // Age-restricted: the user's own file of it plays instead.
+            let local = crate::services::LocalIndex::new(db);
+            if let Some(path) = [playing, track].into_iter().find_map(|t| local.find_track(t)).and_then(|f| f.local_path) {
+                log::info!("{} is age-restricted; playing your file of it", playing.video_id);
+                let mut r = local_file(&path, playing.duration_sec);
+                r.song = song.clone();
+                return Ok(r);
+            }
             match module_stand_in(modules, playing) {
                 Some((entry, mt)) => {
                     let mut r = resolve_module(entry, &mt)?;
                     r.song = song;
                     return Ok(r);
                 }
-                None => bail!(
-                    "YouTube age-restricts this song and only plays it in its own web player, which Anora can't use{}",
-                    if modules.is_empty() { "" } else { ", and none of your modules has it" }
-                ),
+                None => {
+                    if let Some(r) = extension_stand_in(&streamers, playing) {
+                        return Ok(r);
+                    }
+                    bail!(
+                    "This song is age-restricted and isn't in your local music{}, so it can't play",
+                    if modules.is_empty() && streamers.is_empty() { "" } else { " or your modules and extensions" }
+                    )
+                }
             }
         }
         Err(e) => return Err(e),
     };
+    let mut r = youtube_resolved(s, playing);
+    r.song = song;
+    Ok(r)
+}
+
+fn youtube_resolved(s: providers::youtube::player::ResolvedStream, playing: &Track) -> Resolved {
     let duration = s.duration_sec.or(playing.duration_sec.map(f64::from));
-    Ok(Resolved {
-        song,
+    Resolved {
+        song: None,
         media: Media::Http { url: s.url.clone(), length: s.content_length },
         loudness_db: s.loudness_db,
         duration,
@@ -175,7 +201,79 @@ fn resolve_youtube(yt: &YouTube, db: &Database, modules: &[ModuleEntry], plugin:
             source: format!("YouTube ({})", s.client),
             loudness_db: s.loudness_db,
         },
+    }
+}
+
+/// Another upload of `track` that YouTube will play: same title, artist and
+/// length within 3 s, from YouTube Music's Songs search. Tries at most 3.
+fn unrestricted_upload(yt: &YouTube, track: &Track) -> Option<(Track, providers::youtube::player::ResolvedStream)> {
+    use providers::youtube::{fold_title, song_title_key};
+    let title = song_title_key(&track.title);
+    let artist = track.artists.first().map(|a| fold_title(&a.name)).unwrap_or_default();
+    let found = yt.search(&format!("{} {}", track.title, track.artist_line()), Some(providers::youtube::SearchFilter::Songs)).ok()?;
+    found
+        .songs
+        .iter()
+        .filter_map(|item| item.as_track())
+        .filter(|t| t.video_id != track.video_id && same_song(t, &title, &artist, track.duration_sec))
+        .take(3)
+        .find_map(|t| yt.resolve_stream(&t.video_id).ok().map(|s| (t, s)))
+}
+
+fn same_song(t: &Track, title: &str, artist: &str, duration_sec: Option<u32>) -> bool {
+    use providers::youtube::{fold_title, song_title_key};
+    song_title_key(&t.title) == title
+        && fold_title(&t.artist_line()).contains(artist)
+        && match (t.duration_sec, duration_sec) {
+            (Some(a), Some(b)) => a.abs_diff(b) <= 3,
+            _ => true,
+        }
+}
+
+
+fn plugin_resolved(rt: &providers::plugins::PluginRuntime, pt: &providers::plugins::PluginTrack, duration_sec: Option<u32>) -> Result<Resolved> {
+    let media = match rt.stream(&pt.provider_id, pt)? {
+        providers::plugins::PluginStream::Url(url) => Media::Http { url, length: None },
+        providers::plugins::PluginStream::File(path) => Media::File(path),
+    };
+    Ok(Resolved {
+        media,
+        loudness_db: None,
+        duration: duration_sec.map(f64::from),
+        stats: StreamStats { source: format!("Extension ({})", rt.manifest.name), ..Default::default() },
+        song: None,
     })
+}
+
+/// The song from an extension that plays songs, for one YouTube won't play:
+/// same title, artist and length (within 3 s), from each provider's search.
+fn extension_stand_in(streamers: &Streamers, track: &Track) -> Option<Resolved> {
+    use providers::youtube::{fold_title, song_title_key};
+    let title = song_title_key(&track.title);
+    let artist = track.artists.first().map(|a| fold_title(&a.name)).unwrap_or_default();
+    let query = format!("{} {}", track.title, track.artist_line());
+    for (rt, provider) in streamers {
+        let Ok(found) = rt.search(provider, &query, 10) else { continue };
+        for pt in found {
+            let candidate = Track {
+                title: pt.name.clone(),
+                artists: vec![model::ArtistRef { name: pt.artists.clone(), id: None }],
+                duration_sec: (pt.duration_ms > 0).then(|| (pt.duration_ms / 1000) as u32),
+                ..track.clone()
+            };
+            if !same_song(&candidate, &title, &artist, track.duration_sec) {
+                continue;
+            }
+            match plugin_resolved(rt, &pt, track.duration_sec) {
+                Ok(r) => {
+                    log::info!("{} is age-restricted; playing it from extension {}", track.video_id, rt.manifest.id);
+                    return Some(r);
+                }
+                Err(e) => log::info!("extension {} couldn't play {}: {e:#}", rt.manifest.id, pt.id),
+            }
+        }
+    }
+    None
 }
 
 /// The song from one of the user's modules, for a track YouTube age-gates
@@ -295,9 +393,10 @@ impl Anora {
         }
         let (yt, db, module, modules) = (self.yt.clone(), self.db.clone(), self.module_for(&entry.track), self.modules.clone());
         let plugin = self.plugin_stream_for(&entry.track);
+        let streamers = self.plugin_streamers();
         let everywhere = self.settings.library.local_everywhere;
         let track = entry.track.clone();
-        self.bg(cx, move || resolve(&yt, &db, &modules, module, plugin, &track, everywhere), move |this, res, cx| {
+        self.bg(cx, move || resolve(&yt, &db, &modules, module, plugin, streamers, &track, everywhere), move |this, res, cx| {
             if this.load_seq != seq {
                 return;
             }
@@ -392,9 +491,10 @@ impl Anora {
         self.prepared_next = Some(entry.entry_id.clone());
         let (yt, db, module, modules) = (self.yt.clone(), self.db.clone(), self.module_for(&entry.track), self.modules.clone());
         let plugin = self.plugin_stream_for(&entry.track);
+        let streamers = self.plugin_streamers();
         let everywhere = self.settings.library.local_everywhere;
         let track = entry.track.clone();
-        self.bg(cx, move || resolve(&yt, &db, &modules, module, plugin, &track, everywhere), move |this, res, cx| {
+        self.bg(cx, move || resolve(&yt, &db, &modules, module, plugin, streamers, &track, everywhere), move |this, res, cx| {
             if this.prepared_next.as_deref() != Some(entry.entry_id.as_str()) {
                 return;
             }
@@ -431,6 +531,7 @@ impl Anora {
     fn on_track_started(&mut self, cx: &mut Context<Self>) {
         let Some(entry) = self.player.current().cloned() else { return };
         let track = entry.track;
+        self.notify_extensions("track_started", &track);
         if track.local_path.is_some() {
             self.find_local_cover(&track, cx);
         }
@@ -569,11 +670,17 @@ impl Anora {
                 engine.pause();
                 self.player.status = PlayerStatus::Paused;
                 self.scrobble.pause(now_ms());
+                if let Some(e) = self.player.current() {
+                    self.notify_extensions("track_paused", &e.track.clone());
+                }
             }
             PlayerStatus::Paused if self.snapshot.key.is_some() => {
                 engine.play();
                 self.player.status = PlayerStatus::Playing;
                 self.scrobble.resume(now_ms());
+                if let Some(e) = self.player.current() {
+                    self.notify_extensions("track_resumed", &e.track.clone());
+                }
             }
             PlayerStatus::Paused | PlayerStatus::Idle | PlayerStatus::Error => {
                 if self.player.current().is_some() {
@@ -912,6 +1019,9 @@ impl Anora {
                 if Some(&key) != current.as_ref() {
                     return;
                 }
+                if let Some(e) = self.player.current() {
+                    self.notify_extensions("track_finished", &e.track.clone());
+                }
                 self.finish_scrobble(cx);
                 if self.sleep.on_track_ended() {
                     self.player.status = PlayerStatus::Paused;
@@ -947,9 +1057,10 @@ impl Anora {
         let Some(entry) = self.player.current().cloned() else { return };
         let (yt, db, module, modules) = (self.yt.clone(), self.db.clone(), self.module_for(&entry.track), self.modules.clone());
         let plugin = self.plugin_stream_for(&entry.track);
+        let streamers = self.plugin_streamers();
         let everywhere = self.settings.library.local_everywhere;
         let id = entry.entry_id.clone();
-        self.bg(cx, move || resolve(&yt, &db, &modules, module, plugin, &entry.track, everywhere).map(|r| (r.stats, r.duration)), move |this, res, _| {
+        self.bg(cx, move || resolve(&yt, &db, &modules, module, plugin, streamers, &entry.track, everywhere).map(|r| (r.stats, r.duration)), move |this, res, _| {
             if this.player.current().map(|e| e.entry_id == id).unwrap_or(false) {
                 if let Ok((mut stats, duration)) = res {
                     if let Some(info) = &this.snapshot.info {
@@ -1315,4 +1426,35 @@ fn youtube_cover(yt: &YouTube, artist: &str, title: &str) -> Option<String> {
         })
         .and_then(|s| s.thumbnail.as_deref())
         .map(providers::youtube::artwork::highest)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Track, same_song};
+
+    fn t(title: &str, artist: &str, secs: u32) -> Track {
+        Track {
+            video_id: "x".into(),
+            title: title.into(),
+            artists: vec![model::ArtistRef { name: artist.into(), id: None }],
+            album: None,
+            duration_sec: Some(secs),
+            explicit: false,
+            thumbnail: None,
+            index: None,
+            plays: None,
+            unavailable: None,
+            local_path: None,
+        }
+    }
+
+    #[test]
+    fn other_upload_must_be_the_same_song() {
+        let want = t("Creep", "Radiohead", 238);
+        let (title, artist) = (providers::youtube::song_title_key(&want.title), providers::youtube::fold_title("Radiohead"));
+        assert!(same_song(&t("Creep", "Radiohead", 240), &title, &artist, want.duration_sec));
+        assert!(!same_song(&t("Creep", "Scala & Kolacny Brothers", 238), &title, &artist, want.duration_sec));
+        assert!(!same_song(&t("Creep", "Radiohead", 260), &title, &artist, want.duration_sec));
+        assert!(!same_song(&t("Karma Police", "Radiohead", 238), &title, &artist, want.duration_sec));
+    }
 }

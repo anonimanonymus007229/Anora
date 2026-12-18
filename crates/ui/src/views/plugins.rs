@@ -51,24 +51,46 @@ impl Anora {
             .cloned()
             .collect();
 
-        let active_tab = self.plugin_tab;
+        let has_playlists = pl.providers.iter().any(|pr| pr.enabled && pr.has_playlists);
+        let mut active_tab = self.plugin_tab;
+        if active_tab == PluginTab::Playlists && !has_playlists {
+            active_tab = PluginTab::Providers;
+        }
+        let mut tabs = vec![(PluginTab::Providers, "Search".into())];
+        if has_playlists {
+            tabs.push((PluginTab::Playlists, "Playlists".into()));
+        }
+        tabs.push((PluginTab::Downloaded, format!("Downloaded ({})", dl_tracks.len()).into()));
+        let tab_pid = pid.clone();
         let tab_bar = segmented(
             "ext-tabs",
-            vec![
-                (PluginTab::Providers, "Search".into()),
-                (PluginTab::Downloaded, format!("Downloaded ({})", dl_tracks.len()).into()),
-            ],
+            tabs,
             &active_tab,
             self,
-            |a, tab, cx| {
+            move |a, tab, cx| {
                 a.plugin_tab = tab;
                 if tab == PluginTab::Downloaded {
                     a.refresh_plugin_downloaded(cx);
+                }
+                if tab == PluginTab::Playlists && a.plugin_playlists.as_ref().is_none_or(|(id, _)| id != &tab_pid) {
+                    a.load_plugin_playlists(tab_pid.clone(), cx);
                 }
                 cx.notify();
             },
             cx,
         );
+
+        if active_tab == PluginTab::Playlists {
+            let body = self.render_extension_playlists(&pid, &m.name, cx);
+            return div()
+                .flex()
+                .flex_col()
+                .gap(px(20.0))
+                .child(page_title(self, m.name.clone()))
+                .child(tab_bar)
+                .child(body)
+                .into_any_element();
+        }
 
         if active_tab == PluginTab::Downloaded {
             let body = if dl_tracks.is_empty() {
@@ -223,6 +245,18 @@ impl Anora {
                 if pr.has_download {
                     caps.push("Download");
                 }
+                if pr.has_stream {
+                    caps.push("Play");
+                }
+                if pr.has_lyrics {
+                    caps.push("Lyrics");
+                }
+                if pr.has_playlists {
+                    caps.push("Playlists");
+                }
+                if !pr.actions.is_empty() {
+                    caps.push("Song menu");
+                }
                 let q_labels: Vec<String> = pr.quality_options.iter().map(|q| q.label.clone()).collect();
                 let mut detail = format!("v{} · {}", pr.version, caps.join(" · "));
                 if !q_labels.is_empty() {
@@ -320,5 +354,65 @@ impl Anora {
                     .children(provider_rows),
             )
             .into_any_element()
+    }
+
+    /// An extension's Playlists tab: its playlists, or the one open with
+    /// "Save as Anora Playlist".
+    fn render_extension_playlists(&mut self, pid: &str, name: &str, cx: &mut Context<Self>) -> AnyElement {
+        let p = self.palette;
+        if self.plugin_playlists_loading {
+            return loading(self);
+        }
+        if let Some((_, pl, tracks)) = self.plugin_playlist_open.clone().filter(|(id, _, _)| id == pid) {
+            let list: Vec<Track> = tracks.iter().map(|t| self.plugin_track_to_track(pid, t)).collect();
+            let ctx = RowContext {
+                id: "ext-playlist-tracks",
+                tracks: Rc::new(list),
+                source: Anora::source(&pl.name, SourceType::Search, None),
+                show_art: true,
+                show_album: true,
+                numbered: true,
+            };
+            return div()
+                .flex()
+                .flex_col()
+                .gap(px(14.0))
+                .child(
+                    div()
+                        .flex()
+                        .flex_wrap()
+                        .items_center()
+                        .gap(px(10.0))
+                        .child(pill_button("ext-pl-back", Some("chevron-left"), "All Playlists", false, self, |a, _, cx| {
+                            a.plugin_playlist_open = None;
+                            cx.notify();
+                        }, cx))
+                        .child(div().ty(ty::TITLE_3_EMPHASIZED).text_color(p.primary).child(format!("{} · {} songs", pl.name, tracks.len())))
+                        .child(pill_button("ext-pl-save", Some("list-plus"), "Save as Anora Playlist", true, self, |a, _, cx| a.import_plugin_playlist(cx), cx)),
+                )
+                .child(track_list(self, &ctx, cx))
+                .into_any_element();
+        }
+        let lists = self.plugin_playlists.clone().filter(|(id, _)| id == pid).map(|(_, l)| l).unwrap_or_default();
+        if lists.is_empty() {
+            return empty_state(self, "list-music", "No playlists", &format!("{name} has no playlists to show."));
+        }
+        let rows = lists.into_iter().enumerate().map(|(i, (prov, pl))| {
+            let (plugin_id, label) = (pid.to_string(), format!("{} · {} songs", pl.name, pl.track_count));
+            div()
+                .id(("ext-pl", i))
+                .flex()
+                .items_center()
+                .gap(px(10.0))
+                .h(px(40.0))
+                .px(px(10.0))
+                .rounded(px(8.0))
+                .cursor_pointer()
+                .hover(move |d| d.bg(p.hover))
+                .child(svg_icon("list-music", 16.0, p.key))
+                .child(div().ty(ty::BODY).text_color(p.primary).truncate().child(label))
+                .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| this.open_plugin_playlist(plugin_id.clone(), prov.clone(), pl.clone(), cx)))
+        });
+        div().flex().flex_col().gap(px(2.0)).children(rows).into_any_element()
     }
 }

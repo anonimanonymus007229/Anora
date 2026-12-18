@@ -53,11 +53,33 @@ impl Anora {
         cx.notify();
     }
 
-    pub fn open_add_to_playlist(&mut self, track: Track, cx: &mut Context<Self>) {
+    pub fn open_add_to_playlist(&mut self, mut track: Track, cx: &mut Context<Self>) {
         let yt = self.yt.clone();
-        let id = track.video_id.clone();
-        self.bg(cx, move || yt.editable_playlists(&id), move |this, res, _| match res {
-            Ok(lists) if !lists.is_empty() => this.dialog = Some(DialogRequest::AddToPlaylist(track, lists)),
+        let t = track.clone();
+        let find = move || -> anyhow::Result<(String, Vec<(String, String)>)> {
+            // Files, Spotify and module songs go in as their YouTube Music match.
+            let id = if t.video_id.contains(':') {
+                let st = providers::spotify::SpotifyTrack {
+                    id: String::new(),
+                    title: t.title.clone(),
+                    artists: t.artists.iter().map(|a| a.name.clone()).collect(),
+                    album: t.album.as_ref().map(|a| a.name.clone()),
+                    duration_sec: t.duration_sec.unwrap_or(0),
+                    explicit: t.explicit,
+                    image: None,
+                };
+                providers::spotify::match_on_youtube(&yt, &st)?.ok_or_else(|| anyhow::anyhow!("“{}” isn't on YouTube Music", t.title))?.video_id
+            } else {
+                t.video_id.clone()
+            };
+            let lists = yt.editable_playlists(&id)?;
+            Ok((id, lists))
+        };
+        self.bg(cx, find, move |this, res, _| match res {
+            Ok((id, lists)) if !lists.is_empty() => {
+                track.video_id = id;
+                this.dialog = Some(DialogRequest::AddToPlaylist(track, lists));
+            }
             Ok(_) => this.toast("You have no playlists you can add to"),
             Err(e) => this.toast_error(format!("{e:#}")),
         });
