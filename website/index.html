@@ -1,0 +1,235 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>Anora — a music player for Windows</title>
+<meta name="description" content="Anora is a free music player for Windows. YouTube Music, your Spotify playlists and your own files, with lyrics that keep time word by word. Written in Rust, under 250 MB." />
+<meta name="theme-color" content="#121212" />
+<link rel="icon" href="assets/logo.png" />
+<link rel="preconnect" href="https://fonts.googleapis.com" />
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+<link href="https://fonts.googleapis.com/css2?family=DM+Sans:opsz,wght@9..40,400..800&display=swap" rel="stylesheet" />
+<link rel="stylesheet" href="style.css" />
+</head>
+<body>
+
+<header class="nav">
+  <a class="nav-brand" href="#top"><img src="assets/logo.png" alt="" width="26" height="26" />Anora</a>
+  <nav class="nav-links" aria-label="Sections">
+    <a href="#app">The app</a>
+    <a href="#lyrics">Lyrics</a>
+    <a href="#sound">Sound</a>
+    <a href="#features">Features</a>
+    <a href="#faq">FAQ</a>
+    <a href="extensions.html">Extensions</a>
+  </nav>
+  <div class="nav-end">
+    <a class="nav-gh" href="https://github.com/skidium/Anora" target="_blank" rel="noopener">GitHub</a>
+    <a class="pill" href="#download">Download</a>
+  </div>
+</header>
+
+<main id="top">
+
+<!-- ================================================================ hero -->
+<section class="hero">
+  <a class="badge" href="#windows"><b>New in 1.6.0</b> YouTube tab and Internet Archive <span aria-hidden="true">→</span></a>
+  <h1>Every song you love,<br />in one window.</h1>
+  <p class="hero-sub">Anora plays YouTube Music, your Spotify playlists and the music on your own drives, with lyrics that land on every word. It's a real Windows app, not a website in a box.</p>
+  <div class="hero-cta">
+    <a class="pill big" href="#download">Download for Windows</a>
+    <a class="ghost big" href="#app">Try it right here</a>
+  </div>
+  <p class="hero-fine">Free and open source · Windows 10 and 11 · 13.3 MB</p>
+  <div class="wall" id="wall" aria-hidden="true"></div>
+</section>
+
+<!-- ================================================================ the app -->
+<section class="sec" id="app">
+  <div class="sec-head center">
+    <p class="eyebrow">The app</p>
+    <h2>This is Anora. Go on, click things.</h2>
+    <p>A working copy of the real window. Play a song, open the lyrics, search, browse the library. The music is silent, but everything else behaves the way the app does.</p>
+  </div>
+  <div class="stage" id="stage">
+    <div class="win" id="win"></div>
+  </div>
+  <p class="stage-hint">Tip: press the speech bubble in the player for full-screen lyrics. <kbd>Esc</kbd> closes it.</p>
+</section>
+
+<!-- ================================================================ lyrics -->
+<section class="sec" id="lyrics">
+  <div class="split">
+    <div class="sec-head">
+      <p class="eyebrow">Lyrics</p>
+      <h2>Lyrics that keep time.</h2>
+      <p>Word-by-word timing, the way the song is actually sung. Anora asks fifteen lyrics sources at once and keeps the best-timed one, in the order you choose.</p>
+      <ul class="ticks">
+        <li><b>A soft wipe</b> across each word, not a hard jump from line to line.</li>
+        <li><b>Background vocals</b> open underneath while they're sung, then fold away.</li>
+        <li><b>Duets</b> are split, with the second singer on the right.</li>
+        <li><b>Long words</b> rise one letter at a time.</li>
+        <li><b>Tap any line</b> to jump there. Pick a different source any time.</li>
+      </ul>
+    </div>
+    <div class="lyric-card" id="lyricCard">
+      <div class="lc-bg" id="lcBg"></div>
+      <div class="lc-head"><span class="lc-art" id="lcArt"></span><span><b id="lcTitle"></b><small id="lcArtist"></small></span><em class="lc-src">word-synced</em></div>
+      <div class="lc-view" id="lcView"><div class="lc-col" id="lcCol"></div></div>
+    </div>
+  </div>
+  <div class="sources">
+    <p>Sources, asked together</p>
+    <ul id="sources"></ul>
+  </div>
+</section>
+
+<!-- ================================================================ colour -->
+<section class="sec tint" id="colour">
+  <div class="tint-bg" id="tintBg"></div>
+  <div class="sec-head center">
+    <p class="eyebrow">Artwork</p>
+    <h2>The player wears the album.</h2>
+    <p>Full screen, Anora repaints itself from whatever's playing. A slow wash of the cover's own colours, behind the lyrics.</p>
+  </div>
+  <div class="shelf" id="shelf" role="group" aria-label="Pick an album"></div>
+  <p class="shelf-now" id="shelfNow"></p>
+</section>
+
+<!-- ================================================================ sound -->
+<section class="sec" id="sound">
+  <div class="sec-head">
+    <p class="eyebrow">Sound</p>
+    <h2>Its own audio engine.</h2>
+    <p>Anora decodes and mixes audio itself, so it can do the things a browser tab can't.</p>
+  </div>
+  <div class="cards four">
+    <article class="card">
+      <svg class="card-art" viewBox="0 0 200 80" aria-hidden="true"><g class="wa"></g><g class="wb"></g><line x1="100" y1="6" x2="100" y2="74" class="seam" /></svg>
+      <h3>Gapless</h3>
+      <p>Albums that run into the next track do here too. The encoder's silent padding is trimmed, so the seam is gone.</p>
+      <span class="stat">0 ms</span>
+    </article>
+    <article class="card">
+      <svg class="card-art" viewBox="0 0 200 80" aria-hidden="true"><path class="fade a" d="M10 12 C 80 12, 110 68, 190 68" /><path class="fade b" d="M10 68 C 90 68, 120 12, 190 12" /></svg>
+      <h3>Crossfade</h3>
+      <p>One song fades under the next on equal-power curves, so the volume never dips in the middle.</p>
+      <span class="stat">1–12 s</span>
+    </article>
+    <article class="card">
+      <svg class="card-art" viewBox="0 0 200 80" aria-hidden="true"><g class="beats"></g></svg>
+      <h3>Automix</h3>
+      <p>Beats are found and lined up, the blend runs over whole phrases, and the tempo eases back afterwards.</p>
+      <span class="stat">Beat-matched</span>
+    </article>
+    <article class="card">
+      <svg class="card-art" viewBox="0 0 200 80" aria-hidden="true"><path class="eqc" d="M6 52 C 30 30, 46 28, 64 40 S 100 56, 120 44 S 160 20, 194 30" /><g class="eqd"></g></svg>
+      <h3>Equalizer</h3>
+      <p>Ten bands with shelves at either end. Boost something and the preamp makes room, so it never clips.</p>
+      <span class="stat">10 bands</span>
+    </article>
+  </div>
+  <div class="strip">
+    <div><b>Preloads the next song</b><span>It's already loaded when you skip.</span></div>
+    <div><b>Sleep timer</b><span>Fades out instead of cutting off mid-chorus.</span></div>
+    <div><b>Loudness levelled</b><span>Quiet and loud songs sit together.</span></div>
+    <div><b>Downloads</b><span>Saved with tags and cover art, for offline.</span></div>
+  </div>
+</section>
+
+<!-- ================================================================ windows -->
+<section class="sec" id="windows">
+  <div class="sec-head">
+    <p class="eyebrow">Windows</p>
+    <h2>Feels like it came with your PC.</h2>
+    <p>Written in Rust and drawn by your graphics card. No browser hidden inside, no Electron.</p>
+  </div>
+  <div class="numbers">
+    <div><b>&lt;&nbsp;250&nbsp;MB</b><span>of memory, full-screen lyrics open</span></div>
+    <div><b>13.3&nbsp;MB</b><span>installer, no admin rights needed</span></div>
+    <div><b>0</b><span>copies of Chrome running in the background</span></div>
+    <div><b>GPL-3.0</b><span>free, open source, no account</span></div>
+  </div>
+  <div class="cards three">
+    <article class="card hw">
+      <div class="keys" aria-hidden="true"><kbd>⏮</kbd><kbd class="k-play">⏯</kbd><kbd>⏭</kbd></div>
+      <div><h3>Media keys and the lock screen</h3><p>Your keyboard's media keys and the Windows media card by the volume slider control Anora, with the cover and song name.</p></div>
+    </article>
+    <article class="card hw">
+      <div class="tb" aria-hidden="true"><div class="tb-prev"><i></i><span><b>⏮</b><b>⏸</b><b>⏭</b></span></div><div class="tb-bar"><i></i><i class="me"></i><i></i></div></div>
+      <div><h3>Taskbar buttons</h3><p>Hover Anora in the taskbar for Previous, Play and Next under the preview, like any built-in player.</p></div>
+    </article>
+    <article class="card hw">
+      <div class="pair" aria-hidden="true"><span>Browser</span><i></i><span>Anora</span></div>
+      <div><h3>Signs in with your browser</h3><p>A small extension hands your YouTube Music and Spotify sessions to the app on this PC. No password typed into anything.</p></div>
+    </article>
+  </div>
+</section>
+
+<!-- ================================================================ features -->
+<section class="sec" id="features">
+  <div class="sec-head">
+    <p class="eyebrow">Everything else</p>
+    <h2>The rest of the record.</h2>
+  </div>
+  <ul class="feats" id="feats"></ul>
+</section>
+
+<!-- ================================================================ faq -->
+<section class="sec" id="faq">
+  <div class="split faq-split">
+    <div class="sec-head">
+      <p class="eyebrow">FAQ</p>
+      <h2>Questions, answered.</h2>
+      <p>Something else? Ask on <a href="https://github.com/skidium/Anora/issues" target="_blank" rel="noopener">GitHub</a>.</p>
+    </div>
+    <div class="faq">
+      <details><summary>Is it really free?</summary><p>Yes. Anora is open source under GPL-3.0. There's no account, no subscription and no ads from Anora itself.</p></details>
+      <details><summary>Do I need YouTube Music Premium or Spotify Premium?</summary><p>No. Anora plays from YouTube Music with whatever account you're signed in to in your browser. Spotify is used for your playlists and liked songs, which are matched and played from YouTube Music.</p></details>
+      <details><summary>How does it sign in? Is my password safe?</summary><p>You never type a password into Anora. The Anora browser extension passes the session you already have in your browser to the app on your own computer, over 127.0.0.1. You allow it once. Tokens are kept in Windows' credential store, not in a file.</p></details>
+      <details><summary>Does it work with my own music files?</summary><p>Yes. Add folders in Settings and Anora scans them, with covers and tags. They sit in the same library as everything else.</p></details>
+      <details><summary>Mac or Linux?</summary><p>Not yet. Anora is built for Windows 10 and 11 for now.</p></details>
+      <details><summary>Is this allowed by YouTube and Spotify?</summary><p>Anora isn't made by or affiliated with them. It uses your own sessions and the same web endpoints their sites use, which their terms may not allow. Use it knowing that.</p></details>
+    </div>
+  </div>
+</section>
+
+<!-- ================================================================ download -->
+<section class="sec" id="download">
+  <div class="dl">
+    <div class="dl-covers" id="dlCovers" aria-hidden="true"></div>
+    <img class="dl-logo" src="assets/logo.png" alt="" width="84" height="84" />
+    <h2>Get Anora.</h2>
+    <p>Version 1.6.1 · Windows 10 and 11 · 13.3 MB</p>
+    <a class="pill big" href="https://github.com/skidium/Anora/releases/latest" target="_blank" rel="noopener">Download the installer</a>
+    <ol class="dl-steps">
+      <li><b>1</b>Run <code>Anora-Setup-1.6.1.exe</code>. It installs for your user only.</li>
+      <li><b>2</b>In Settings › Account, choose Show Folder and load the extension in your browser.</li>
+      <li><b>3</b>Allow the pairing once. Anora signs in and stays signed in.</li>
+    </ol>
+    <details class="sha"><summary>Check the download (SHA-256)</summary><code>2b6d3b7fd18e87e717c473489d4f456aabde19bfca2a33f47de018621dcc9692</code></details>
+  </div>
+</section>
+
+</main>
+
+<footer class="foot">
+  <div class="foot-top">
+    <a class="nav-brand" href="#top"><img src="assets/logo.png" alt="" width="26" height="26" />Anora</a>
+    <nav aria-label="Footer">
+      <a href="https://github.com/skidium/Anora" target="_blank" rel="noopener">GitHub</a>
+      <a href="https://github.com/skidium/Anora/releases" target="_blank" rel="noopener">Releases</a>
+      <a href="extensions.html">Write an extension</a>
+      <a href="https://github.com/skidium/Anora/issues" target="_blank" rel="noopener">Report a bug</a>
+      <a href="https://github.com/skidium/Anora#disclaimer" target="_blank" rel="noopener">Disclaimer</a>
+    </nav>
+  </div>
+  <p>Anora isn't made by, affiliated with or endorsed by YouTube, Google, Spotify or any lyrics service. Album artwork belongs to the artists and labels and is shown only to illustrate the player. The lyrics on this page, and the four songs that have them, are made up.</p>
+</footer>
+
+<script src="icons.js"></script>
+<script src="albums.js"></script>
+<script src="script.js"></script>
+</body>
+</html>
