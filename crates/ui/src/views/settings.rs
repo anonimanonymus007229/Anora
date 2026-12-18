@@ -753,7 +753,7 @@ impl Anora {
         let everywhere = row(
             self,
             "Everywhere else",
-            "Songs played from Home, search, albums, playlists and radio play from your file of them when you have one: same title, artist and length.",
+            "Songs played from Home, search, albums, playlists and radio play from your file of them when you have one: same title, artist and length. Age-restricted songs always look for your file, even with this off.",
             switch("local-everywhere", lib.local_everywhere, self, |a, on, cx| a.update_settings(cx, |s| s.library.local_everywhere = on), cx),
         );
         vec![group(self, "Folders", rows), group(self, "Play My Local Files", vec![local_first, everywhere])]
@@ -814,7 +814,7 @@ impl Anora {
         top.push(row(
             self,
             "Add an extension",
-            "Choose an Anora extension (.anp), a Rust program. Anora copies it into its data folder so you can delete the original afterwards. How to write one: anora website › Extensions.",
+            "Extensions add places to search, play and download from, lyrics, playlists, song-menu commands and now-playing hooks. Choose one (.anp, a Rust program): Anora copies it into its data folder, so you can delete the original. To write your own: skidium.github.io/Anora/extensions.html",
             pill_button("ext-browse", Some("folder-open"), "Choose Extension…", true, self, |a, _, cx| a.choose_plugin_file(cx), cx).into_any_element(),
         ));
 

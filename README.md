@@ -19,7 +19,7 @@
 
 [![Download](https://img.shields.io/badge/download-Anora--Setup.exe-f3ede2?style=for-the-badge&labelColor=161412)](https://github.com/skidium/Anora/releases/latest)
 
-[Download](https://github.com/skidium/Anora/releases/latest) · [Features](#features) · [Getting started](#getting-started) · [How it works](#how-it-works) · [Keys](#keys) · [Credits](#credits) · [Disclaimer](#disclaimer)
+[Download](https://github.com/skidium/Anora/releases/latest) · [Website](https://skidium.github.io/Anora/) · [Features](#features) · [Getting started](#getting-started) · [How it works](#how-it-works) · [Keys](#keys) · [Credits](#credits) · [Disclaimer](#disclaimer)
 
 <br/>
 
@@ -59,13 +59,14 @@ Anora started as a native port of the [BitChord](https://bitchord.in) web app an
 #### Listening
 - **YouTube Music**: home, search, albums, artists, playlists, your library and history.
 - **Spotify playlists and liked songs**, matched to YouTube Music and played from there.
-- **Your own music**: add folders and Anora scans them.
+- **Your own music**: add folders and Anora scans them. Rescanning updates every page at once.
+- **Age-restricted songs still play**: from another upload of the same song, your own file of it, or an extension that has it.
 - **Downloads** with the album's cover, year, track number and album artist embedded.
 - **Artist pages** with full-bleed artwork, top songs, latest release and the bio.
-- **Anora playlists**: kept on your computer, with songs from YouTube Music, Spotify and your own files side by side.
+- **Anora playlists**: kept on your computer, with songs from YouTube Music, Spotify and your own files side by side. Any song can also go into a YouTube Music playlist.
 - **Copy to YouTube Music**: turn a Spotify or Anora playlist into a private YouTube Music playlist in one click.
 - **YouTube tab**: search all of YouTube, for music YouTube Music doesn't carry: unreleased songs, live sets, covers and remixes.
-- **Extensions**: add sources that search, play, download and find lyrics. Try the [Internet Archive extension](https://github.com/skidium/Anora/releases/latest): free concerts, old records and Creative Commons music, lossless where the uploader shared it. Extensions can also add playlists, song-menu commands and now-playing hooks, and play songs YouTube won't. [Write your own](docs/EXTENSIONS.md) in Rust.
+- **Extensions**: add sources that search, play, download and find lyrics, plus playlists, song-menu commands and now-playing hooks. Try the [Internet Archive extension](https://github.com/skidium/Anora/releases/latest): free concerts, old records and Creative Commons music, lossless where the uploader shared it. [Write your own](https://skidium.github.io/Anora/extensions.html) in Rust.
 
 #### Lyrics
 - **16 providers raced in your order**: lrc.red, BiniLyrics, Zarz (Apple Music), BetterLyrics, LyricsPlus, Unison, AMLL TTML DB, Spicy Lyrics, NetEase Cloud Music, PetitLyrics, KuGou, LRCLIB, YouTube Music, YouTube captions, Genius and more.
@@ -116,6 +117,10 @@ The first time Anora opens, a short setup guide walks you through adding the bro
 
 To do it by hand, open **Settings › Account**. Either pair the browser extension in [`extension/`](extension/) (load it unpacked in Chrome, Edge, Brave or Firefox) so Anora follows the YouTube Music and Spotify accounts you use there, or sign in with Google directly. Everything Anora keeps for an account goes in Windows Credential Manager, never in a file.
 
+### Extensions
+
+Open **Settings › Extensions**, choose **Choose Extension…** and pick an `.anp` file. Each extension gets its own page in the sidebar; turn it off or remove it in the same place. Extensions are Rust programs: the [tutorial](https://skidium.github.io/Anora/extensions.html) walks through writing one, and [`docs/EXTENSIONS.md`](docs/EXTENSIONS.md) is the reference.
+
 ### From source
 
 #### Prerequisites
@@ -165,15 +170,20 @@ Anora/
 │   ├── auth/         # Browser-extension bridge, Google device sign-in, Spotify PKCE
 │   ├── storage/      # SQLite library, settings JSON, the OS keychain
 │   ├── discord_rpc/  # Rich presence over Discord's local pipe
-│   └── model/        # Shared data types
+│   ├── model/        # Shared data types
+│   └── ext-internet-archive/  # The Internet Archive extension, an example to copy
+├── docs/             # The extension reference
 ├── extension/        # Browser extension that hands your sessions to the app
 ├── installer/        # Inno Setup script
+├── website/          # skidium.github.io/Anora, published from the gh-pages branch
 └── vendor/gpui-pre/  # GPUI with a few patches (smooth wheel scrolling, sub-pixel text, title-bar hit testing)
 ```
 
 **Playing.** Anora talks to YouTube Music's own InnerTube API, resolves a direct audio stream and plays it through its own engine (Symphonia to decode, cpal to output). Two decks make gapless playback, crossfades and Automix possible.
 
 **Lyrics.** Every enabled provider is asked at once and the best answer by your priority wins. TTML, enhanced LRC, karaoke formats (KRC, QRC, NetEase YRC), PetitLyrics' WSY and Spicy Lyrics' JSON all become one model of lines, words and syllables, which the lyrics view animates.
+
+**Extensions.** An extension is a separate Rust program (`.anp`). Anora starts it and talks to it in JSON lines over stdin and stdout, so a broken extension can't take the app down with it.
 
 **Memory.** Artwork is decoded at the size it's drawn, kept in a 40 MB budget and freed from the GPU when it's evicted. Views that animate redraw on their own, so the page underneath is never rebuilt for a frame.
 
