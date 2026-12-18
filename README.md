@@ -115,11 +115,13 @@ If you used BitChord's desktop build before, Anora moves its settings, library a
 
 **macOS** (11 or later, Apple Silicon or Intel)
 
-Download `Anora-<version>-macos-universal.zip` from the [latest release](https://github.com/skidium/Anora/releases/latest), unzip it and drag **Anora** into Applications. Anora isn't notarized by Apple, so the first time you open it macOS refuses: open **System Settings › Privacy & Security** and choose **Open Anyway**.
+Download `Anora-<version>-macos-universal.dmg` from the [latest release](https://github.com/skidium/Anora/releases/latest), open it and drag **Anora** onto Applications. Anora isn't notarized by Apple, so the first time you open it macOS refuses: open **System Settings › Privacy & Security** and choose **Open Anyway**.
 
 **Linux** (x86-64)
 
-Download `Anora-<version>-linux-x86_64.tar.gz`, unpack it and run `./install.sh` inside. It puts Anora in `~/.local/bin` and adds it to your app menu. Anora needs ALSA and xkbcommon, which desktop installs already have; on a minimal system install `libasound2` and `libxkbcommon-x11-0`.
+On Ubuntu, Debian, Mint or Pop!_OS, download `anora_<version>_amd64.deb` and open it, or run `sudo apt install ./anora_<version>_amd64.deb`. It adds Anora to your app menu and pulls in the libraries it needs.
+
+On any other distribution, download `Anora-<version>-x86_64.AppImage`, make it executable (`chmod +x Anora-*.AppImage`) and run it. It needs glibc 2.35 or later, ALSA and xkbcommon, which desktop installs already have.
 
 On macOS and Linux, Anora doesn't update itself yet: download the new version from the releases page. The notification-area icon, Start with Windows and the system media controls are Windows only.
 
@@ -188,7 +190,7 @@ Anora/
 ├── docs/             # The extension reference
 ├── extension/        # Browser extension that hands your sessions to the app
 ├── installer/        # Inno Setup script (Windows)
-├── packaging/        # The macOS app bundle and the Linux menu entry; built by .github/workflows
+├── packaging/        # The macOS app bundle and the Linux menu entry and package; built by .github/workflows
 ├── website/          # skidium.github.io/Anora, published from the gh-pages branch
 └── vendor/gpui-pre/  # GPUI with a few patches (smooth wheel scrolling, sub-pixel text, title-bar hit testing)
 ```
