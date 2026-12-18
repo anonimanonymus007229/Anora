@@ -10,7 +10,7 @@
 
 <br/>
 
-![Windows](https://img.shields.io/badge/windows-10%20·%2011-2b2a28?style=flat-square&labelColor=121110)
+![Platforms](https://img.shields.io/badge/windows%20·%20macOS%20·%20linux-2b2a28?style=flat-square&labelColor=121110)
 ![Rust](https://img.shields.io/badge/rust-1.99-b5651d?style=flat-square&labelColor=121110&logo=rust&logoColor=white)
 ![GPUI](https://img.shields.io/badge/ui-gpui-6e6259?style=flat-square&labelColor=121110)
 ![Memory](https://img.shields.io/badge/memory-%3C%20250%20MB-3fb950?style=flat-square&labelColor=121110)
@@ -91,7 +91,7 @@ Anora started as a native port of the [BitChord](https://bitchord.in) web app an
 - **Full-screen player** with an animated backdrop drawn from the artwork.
 - **Last.fm and ListenBrainz scrobbling**: pauses count, skips after the threshold still count.
 - **Discord presence** through the local Discord app. Anora never asks for your Discord token.
-- **Updates itself** when it starts, and tells you while it's open; turn it off in Settings › Desktop to choose when.
+- **Updates itself** on Windows when it starts, and tells you while it's open; turn it off in Settings › Desktop to choose when.
 - **Sign in from your browser**: the Anora extension hands over your YouTube Music and Spotify sessions, so there's no password to type into the app.
 - **Custom title bar**, light and dark themes, keyboard shortcuts for everything.
 
@@ -107,25 +107,38 @@ Anora started as a native port of the [BitChord](https://bitchord.in) web app an
 
 ### Install
 
+**Windows**
+
 Get `Anora-Setup-1.7.1.exe` from the [latest release](https://github.com/skidium/Anora/releases/latest) and run it. It installs for your user only, so it doesn't ask for admin rights. It adds Anora to the Start menu, and you remove it from **Settings → Apps** like anything else.
 
 If you used BitChord's desktop build before, Anora moves its settings, library and sign-ins over the first time it starts.
+
+**macOS** (11 or later, Apple Silicon or Intel)
+
+Download `Anora-<version>-macos-universal.zip` from the [latest release](https://github.com/skidium/Anora/releases/latest), unzip it and drag **Anora** into Applications. Anora isn't notarized by Apple, so the first time you open it macOS refuses: open **System Settings › Privacy & Security** and choose **Open Anyway**.
+
+**Linux** (x86-64)
+
+Download `Anora-<version>-linux-x86_64.tar.gz`, unpack it and run `./install.sh` inside. It puts Anora in `~/.local/bin` and adds it to your app menu. Anora needs ALSA and xkbcommon, which desktop installs already have; on a minimal system install `libasound2` and `libxkbcommon-x11-0`.
+
+On macOS and Linux, Anora doesn't update itself yet: download the new version from the releases page. The notification-area icon, Start with Windows and the system media controls are Windows only.
 
 ### Sign in
 
 The first time Anora opens, a short setup guide walks you through adding the browser extension, pairing it and connecting Last.fm. You can open it again from **Settings › Desktop**.
 
-To do it by hand, open **Settings › Account**. Either pair the browser extension in [`extension/`](extension/) (load it unpacked in Chrome, Edge, Brave or Firefox) so Anora follows the YouTube Music and Spotify accounts you use there, or sign in with Google directly. Everything Anora keeps for an account goes in Windows Credential Manager, never in a file.
+To do it by hand, open **Settings › Account**. Either pair the browser extension in [`extension/`](extension/) (load it unpacked in Chrome, Edge, Brave or Firefox) so Anora follows the YouTube Music and Spotify accounts you use there, or sign in with Google directly. Everything Anora keeps for an account goes in the system's keychain (Credential Manager on Windows, Keychain on macOS, the Secret Service on Linux), never in a file.
 
 ### Extensions
 
-Open **Settings › Extensions**, choose **Choose Extension…** and pick an `.anp` file. Each extension gets its own page in the sidebar; turn it off or remove it in the same place. Extensions are Rust programs: the [tutorial](https://skidium.github.io/Anora/extensions.html) walks through writing one, and [`docs/EXTENSIONS.md`](docs/EXTENSIONS.md) is the reference.
+Open **Settings › Extensions**, choose **Choose Extension…** and pick an `.anp` file. Each extension gets its own page in the sidebar; turn it off or remove it in the same place. Extensions are Rust programs, built for each system they run on: the [tutorial](https://skidium.github.io/Anora/extensions.html) walks through writing one, and [`docs/EXTENSIONS.md`](docs/EXTENSIONS.md) is the reference.
 
 ### From source
 
 #### Prerequisites
 
-- Windows 10 or 11, x64 (macOS and Linux build, but are less tested)
+- Windows 10 or 11 (x64), macOS 11 or later, or Linux (x86-64)
+- On Linux: `libxkbcommon-dev libxkbcommon-x11-dev libwayland-dev libx11-xcb-dev libfontconfig-dev libasound2-dev libdbus-1-dev libssl-dev libvulkan-dev pkg-config` (see `.github/workflows/desktop.yml`)
 - The MSVC toolchain (Visual Studio Build Tools)
 - Rust 1.99 or newer
 
@@ -174,7 +187,8 @@ Anora/
 │   └── ext-internet-archive/  # The Internet Archive extension, an example to copy
 ├── docs/             # The extension reference
 ├── extension/        # Browser extension that hands your sessions to the app
-├── installer/        # Inno Setup script
+├── installer/        # Inno Setup script (Windows)
+├── packaging/        # The macOS app bundle and the Linux menu entry; built by .github/workflows
 ├── website/          # skidium.github.io/Anora, published from the gh-pages branch
 └── vendor/gpui-pre/  # GPUI with a few patches (smooth wheel scrolling, sub-pixel text, title-bar hit testing)
 ```
