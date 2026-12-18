@@ -1,5 +1,6 @@
 # Builds Anora for macOS and Linux and attaches them to a release.
-# The Windows installer is built and uploaded by hand (Inno Setup).
+# The Windows installer is built and uploaded by hand (Inno Setup). Tests run
+# locally: they read fixtures/, which is not in the repository.
 name: macOS and Linux
 
 on:
@@ -28,7 +29,6 @@ jobs:
           sudo apt-get install -y libxkbcommon-dev libxkbcommon-x11-dev libwayland-dev libx11-xcb-dev libxcb1-dev \
             libfontconfig-dev libfreetype-dev libasound2-dev libdbus-1-dev libssl-dev libvulkan-dev libzstd-dev pkg-config
       - run: cargo build --release -p anora
-      - run: cargo test --release -p anora -p providers
       - name: Package
         run: |
           v=$(cargo pkgid -p anora | sed 's/.*[#@]//')
@@ -55,7 +55,6 @@ jobs:
       - uses: Swatinem/rust-cache@v2
       - run: cargo build --release -p anora --target aarch64-apple-darwin
       - run: cargo build --release -p anora --target x86_64-apple-darwin
-      - run: cargo test --release -p anora -p providers
       - name: Package
         run: |
           v=$(cargo pkgid -p anora | sed 's/.*[#@]//')
