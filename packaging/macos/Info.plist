@@ -4,7 +4,7 @@
 <dict>
   <key>CFBundleName</key><string>Anora</string>
   <key>CFBundleDisplayName</key><string>Anora</string>
-  <key>CFBundleIdentifier</key><string>io.github.skidium.anora</string>
+  <key>CFBundleIdentifier</key><string>app.anora.desktop</string>
   <key>CFBundleExecutable</key><string>anora</string>
   <key>CFBundleIconFile</key><string>anora</string>
   <key>CFBundlePackageType</key><string>APPL</string>
