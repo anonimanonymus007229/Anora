@@ -1,0 +1,12 @@
+Package: anora
+Version: VERSION
+Architecture: amd64
+Maintainer: skidium <197279613+skidium@users.noreply.github.com>
+Installed-Size: SIZE
+Depends: DEPENDS
+Section: sound
+Priority: optional
+Homepage: https://skidium.github.io/Anora/
+Description: Music player for YouTube Music, Spotify and your own files
+ Anora plays YouTube Music, your Spotify playlists and your own files, with
+ lyrics that keep time word by word, gapless playback and crossfade.

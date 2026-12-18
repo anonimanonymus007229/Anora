@@ -1,4 +1,4 @@
-# Builds Anora for macOS and Linux and attaches them to a release.
+# Builds Anora for macOS (.dmg) and Linux (.deb and .AppImage) and attaches them to a release.
 # The Windows installer is built and uploaded by hand (Inno Setup). Tests run
 # locally: they read fixtures/, which is not in the repository.
 name: macOS and Linux
@@ -7,15 +7,21 @@ on:
   release:
     types: [published]
   workflow_dispatch:
+    inputs:
+      tag:
+        description: Release to attach the builds to (blank to only keep them as workflow artifacts)
+        required: false
 
 permissions:
   contents: write
 
 env:
   CARGO_TERM_COLOR: always
+  TAG: ${{ github.event.release.tag_name || inputs.tag }}
 
 jobs:
   linux:
+    # The oldest supported runner, so the builds run on any glibc from 2.35 on.
     runs-on: ubuntu-22.04
     steps:
       - uses: actions/checkout@v4
@@ -30,19 +36,34 @@ jobs:
       - name: Package
         run: |
           v=$(cargo pkgid -p anora | sed 's/.*[#@]//')
-          d=Anora-$v-linux-x86_64
-          mkdir -p $d
-          cp target/release/anora $d/
-          strip $d/anora
-          cp crates/ui/assets/anora.png $d/anora.png
-          cp packaging/linux/anora.desktop packaging/linux/install.sh $d/
-          chmod +x $d/install.sh
-          tar czf $d.tar.gz $d
-          echo "ASSET=$d.tar.gz" >> $GITHUB_ENV
+          strip target/release/anora
+
+          # .deb: installs to /usr like any other package; apt pulls in the libraries it links.
+          p=deb/anora
+          install -Dm755 target/release/anora $p/usr/bin/anora
+          install -Dm644 packaging/linux/anora.desktop $p/usr/share/applications/anora.desktop
+          install -Dm644 crates/ui/assets/anora.png $p/usr/share/icons/hicolor/512x512/apps/anora.png
+          mkdir -p deb/debian $p/DEBIAN && echo "Source: anora" > deb/debian/control
+          deps=$(cd deb && dpkg-shlibdeps -O -e anora/usr/bin/anora | sed 's/^shlibs:Depends=//')
+          sed -e "s/VERSION/$v/" -e "s/DEPENDS/$deps/" -e "s/SIZE/$(du -sk $p/usr | cut -f1)/" \
+            packaging/linux/control > $p/DEBIAN/control
+          cat $p/DEBIAN/control
+          dpkg-deb --root-owner-group --build $p anora_${v}_amd64.deb
+
+          # AppImage: one file that runs on its own.
+          a=Anora.AppDir
+          install -Dm755 target/release/anora $a/usr/bin/anora
+          cp packaging/linux/anora.desktop crates/ui/assets/anora.png $a/
+          ln -s usr/bin/anora $a/AppRun
+          curl -fsSLo appimagetool https://github.com/AppImage/appimagetool/releases/download/continuous/appimagetool-x86_64.AppImage
+          chmod +x appimagetool
+          ARCH=x86_64 APPIMAGE_EXTRACT_AND_RUN=1 ./appimagetool $a Anora-$v-x86_64.AppImage
+
+          echo "ASSETS=anora_${v}_amd64.deb Anora-$v-x86_64.AppImage" >> $GITHUB_ENV
       - uses: actions/upload-artifact@v4
-        with: { name: linux, path: "${{ env.ASSET }}" }
-      - if: github.event_name == 'release'
-        run: gh release upload "${{ github.event.release.tag_name }}" "$ASSET" --clobber
+        with: { name: linux, path: "*.deb\n*.AppImage" }
+      - if: env.TAG != ''
+        run: gh release upload "$TAG" $ASSETS --clobber
         env: { GH_TOKEN: "${{ github.token }}" }
 
   macos:
@@ -57,7 +78,7 @@ jobs:
       - name: Package
         run: |
           v=$(cargo pkgid -p anora | sed 's/.*[#@]//')
-          app=Anora.app
+          app=dmg/Anora.app
           mkdir -p $app/Contents/MacOS $app/Contents/Resources
           strip target/aarch64-apple-darwin/release/anora target/x86_64-apple-darwin/release/anora
           lipo -create -output $app/Contents/MacOS/anora \
@@ -71,10 +92,18 @@ jobs:
           iconutil -c icns anora.iconset -o $app/Contents/Resources/anora.icns
           # Ad-hoc signature: not notarized, so macOS asks the first time it opens.
           codesign --force --deep --sign - $app
-          ditto -c -k --keepParent $app Anora-$v-macos-universal.zip
-          echo "ASSET=Anora-$v-macos-universal.zip" >> $GITHUB_ENV
+          # The disk image shows Anora next to Applications, to drag it across.
+          ln -s /Applications dmg/Applications
+          dmg=Anora-$v-macos-universal.dmg
+          # hdiutil sometimes fails with "Resource busy" on CI machines; try again.
+          for i in 1 2 3 4 5; do
+            hdiutil create -volname Anora -srcfolder dmg -ov -format UDZO $dmg && break
+            sleep 5
+          done
+          test -f $dmg
+          echo "ASSETS=$dmg" >> $GITHUB_ENV
       - uses: actions/upload-artifact@v4
-        with: { name: macos, path: "${{ env.ASSET }}" }
-      - if: github.event_name == 'release'
-        run: gh release upload "${{ github.event.release.tag_name }}" "$ASSET" --clobber
+        with: { name: macos, path: "*.dmg" }
+      - if: env.TAG != ''
+        run: gh release upload "$TAG" $ASSETS --clobber
         env: { GH_TOKEN: "${{ github.token }}" }
