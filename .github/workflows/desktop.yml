@@ -35,6 +35,7 @@ jobs:
           d=Anora-$v-linux-x86_64
           mkdir -p $d
           cp target/release/anora $d/
+          strip $d/anora
           cp crates/ui/assets/anora.png $d/anora.png
           cp packaging/linux/anora.desktop packaging/linux/install.sh $d/
           chmod +x $d/install.sh
@@ -60,6 +61,7 @@ jobs:
           v=$(cargo pkgid -p anora | sed 's/.*[#@]//')
           app=Anora.app
           mkdir -p $app/Contents/MacOS $app/Contents/Resources
+          strip target/aarch64-apple-darwin/release/anora target/x86_64-apple-darwin/release/anora
           lipo -create -output $app/Contents/MacOS/anora \
             target/aarch64-apple-darwin/release/anora target/x86_64-apple-darwin/release/anora
           sed "s/VERSION/$v/g" packaging/macos/Info.plist > $app/Contents/Info.plist
