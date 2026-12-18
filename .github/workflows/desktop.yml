@@ -7,8 +7,6 @@ on:
   release:
     types: [published]
   workflow_dispatch:
-  push:
-    branches: [platforms]
 
 permissions:
   contents: write
