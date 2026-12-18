@@ -400,7 +400,7 @@ impl Anora {
         for (key, placeholder) in [
             ("library_folder", "Add a folder path, e.g. C:\\Users\\you\\Music"),
             ("download_folder", "Download folder"),
-            ("plugin_file", "Path to an extension (.anp, .py or .js)"),
+            ("plugin_file", "Path to an extension (.anp)"),
             ("plugin_search", "Search with selected plugin provider…"),
             ("plugin_grant", "Paste verification grant or callback URL"),
             ("module_url", "Module URL"),

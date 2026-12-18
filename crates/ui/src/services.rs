@@ -1073,7 +1073,7 @@ impl Anora {
             files: true,
             directories: false,
             multiple: false,
-            prompt: Some("Choose an Anora Extension (.anp, .py or .js)".into()),
+            prompt: Some("Choose an Anora Extension (.anp)".into()),
         });
         cx.spawn(async move |this, cx| {
             let Ok(Ok(Some(paths))) = picked.await else { return };

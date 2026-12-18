@@ -65,7 +65,7 @@ Anora started as a native port of the [BitChord](https://bitchord.in) web app an
 - **Anora playlists**: kept on your computer, with songs from YouTube Music, Spotify and your own files side by side.
 - **Copy to YouTube Music**: turn a Spotify or Anora playlist into a private YouTube Music playlist in one click.
 - **YouTube tab**: search all of YouTube, for music YouTube Music doesn't carry: unreleased songs, live sets, covers and remixes.
-- **Extensions**: add sources that search, play, download and find lyrics. Try the [Internet Archive extension](https://github.com/skidium/Anora/releases/latest): free concerts, old records and Creative Commons music, lossless where the uploader shared it. Extensions can also add playlists, song-menu commands and now-playing hooks, and play songs YouTube won't. [Write your own](docs/EXTENSIONS.md) in Python, JavaScript or any language.
+- **Extensions**: add sources that search, play, download and find lyrics. Try the [Internet Archive extension](https://github.com/skidium/Anora/releases/latest): free concerts, old records and Creative Commons music, lossless where the uploader shared it. Extensions can also add playlists, song-menu commands and now-playing hooks, and play songs YouTube won't. [Write your own](docs/EXTENSIONS.md) in Rust.
 
 #### Lyrics
 - **16 providers raced in your order**: lrc.red, BiniLyrics, Zarz (Apple Music), BetterLyrics, LyricsPlus, Unison, AMLL TTML DB, Spicy Lyrics, NetEase Cloud Music, PetitLyrics, KuGou, LRCLIB, YouTube Music, YouTube captions, Genius and more.

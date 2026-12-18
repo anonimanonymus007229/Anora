@@ -3,20 +3,16 @@
 The step-by-step tutorial, with a complete example, is on the website:
 `website/extensions.html`. This page is the short reference.
 
-An extension is a program or a script:
+An extension is a Rust program, built with `cargo build --release` and
+renamed to `.anp` (it may start with the 4 bytes `ANP1`). Anora installs
+nothing else.
 
-| File | Started with |
-|---|---|
-| `.py` | Python 3: `py -3` on Windows, `python3` elsewhere (then `python`) |
-| `.js`, `.mjs`, `.cjs` | Node.js |
-| `.anp` | itself; optionally behind the 4 bytes `ANP1` |
-
-Anora starts it with `--stdio`, in its own folder, writes one JSON request
+Anora starts it with `--stdio`, writes one JSON request
 per line to its stdin and reads one JSON answer per line from its stdout.
 Requests come one at a time. Requests look like
 `{"id": 1, "method": "search", "params": {...}}`. Answer with
 `{"id": 1, "result": ...}`, or `{"id": 1, "error": {"message": "..."}}`.
-Write nothing else to stdout; logs go to stderr (they end up in `anora.log`).
+Write nothing else to stdout; log with `eprintln!` to stderr, which ends up in `anora.log`.
 
 An example to copy from: `crates/ext-internet-archive`, a Rust source that
 searches, plays and downloads.

@@ -4,7 +4,7 @@
 <meta charset="utf-8" />
 <meta name="viewport" content="width=device-width, initial-scale=1" />
 <title>Anora Extensions</title>
-<meta name="description" content="How to write an Anora extension: add sources that search, play and download, lyrics, playlists, song-menu commands and now-playing hooks, in any language." />
+<meta name="description" content="How to write an Anora extension: add sources that search, play and download, lyrics, playlists, song-menu commands and now-playing hooks, in Rust." />
 <meta name="theme-color" content="#121212" />
 <link rel="icon" href="assets/logo.png" />
 <link rel="preconnect" href="https://fonts.googleapis.com" />
@@ -59,7 +59,7 @@
 
 <main class="doc" id="top">
   <h1>Writing an Anora extension</h1>
-  <p class="lead">An extension adds to Anora without changing it: new places to search, play and download from, lyrics, playlists to import, commands in the song menu, and hooks that hear what you're playing. Write one in Python, JavaScript or any language that can read and write text.</p>
+  <p class="lead">An extension adds to Anora without changing it: new places to search, play and download from, lyrics, playlists to import, commands in the song menu, and hooks that hear what you're playing. Extensions are written in Rust.</p>
   <nav class="toc" aria-label="On this page">
     <a href="#what">What it can do</a>
     <a href="#start">Your first extension</a>
@@ -87,46 +87,74 @@
   </table>
 
   <h2 id="start">Your first extension</h2>
-  <p>This one keeps a list of what you play and adds <strong>Find on Bandcamp</strong> to every song's menu. Save it as <code>now_playing.py</code>:</p>
-<pre><code>import json, sys, urllib.parse
-from pathlib import Path
+  <p>You need Rust from <a href="https://rustup.rs">rustup.rs</a>. This extension keeps a list of what you play and adds <strong>Find on Bandcamp</strong> to every song's menu. Make a project with <code>cargo new now-playing</code> and give it this <code>Cargo.toml</code>:</p>
+<pre><code>[package]
+name = &quot;now-playing&quot;
+version = &quot;1.0.0&quot;
+edition = &quot;2021&quot;
 
-data_dir = None
+[dependencies]
+serde_json = &quot;1&quot;
+url = &quot;2&quot;</code></pre>
+  <p>Then <code>src/main.rs</code>:</p>
+<pre><code>use std::io::{BufRead, Write};
+use std::path::PathBuf;
 
-def handle(method, params):
-    global data_dir
-    if method == "manifest":
-        return {"id": "now-playing", "name": "Now Playing Log", "version": "1.0.0",
-                "author": "You", "description": "Remembers what you play",
-                "events": ["track_started"]}
-    if method == "init":
-        data_dir = Path(params["data_dir"])
-        return providers()
-    if method == "list_providers":
-        return providers()
-    if method == "event":
-        t = params["track"]
-        with open(data_dir / "played.txt", "a", encoding="utf-8") as f:
-            f.write(f'{t["artist"]} - {t["title"]}\n')
-        return {}
-    if method == "action" and params["action_id"] == "bandcamp":
-        t = params["track"]
-        q = urllib.parse.quote(f'{t["artist"]} {t["title"]}')
-        return {"open_url": f"https://bandcamp.com/search?q={q}"}
-    raise ValueError(f"unknown method {method}")
+use serde_json::{json, Value};
 
-def providers():
-    return [{"id": "log", "name": "Now Playing Log", "enabled": True,
-             "actions": [{"id": "bandcamp", "label": "Find on Bandcamp"}]}]
+fn main() {
+    let mut data_dir = PathBuf::new();
+    let mut out = std::io::stdout().lock();
+    for line in std::io::stdin().lock().lines() {
+        let Ok(line) = line else { break };
+        let Ok(req) = serde_json::from_str::&lt;Value&gt;(&amp;line) else { continue };
+        let method = req[&quot;method&quot;].as_str().unwrap_or_default();
+        let answer = match handle(method, &amp;req[&quot;params&quot;], &amp;mut data_dir) {
+            Ok(result) =&gt; json!({ &quot;id&quot;: req[&quot;id&quot;], &quot;result&quot;: result }),
+            Err(message) =&gt; json!({ &quot;id&quot;: req[&quot;id&quot;], &quot;error&quot;: { &quot;message&quot;: message } }),
+        };
+        if writeln!(out, &quot;{answer}&quot;).and_then(|_| out.flush()).is_err() {
+            break;
+        }
+    }
+}
 
-for line in sys.stdin:
-    req = json.loads(line)
-    try:
-        answer = {"id": req["id"], "result": handle(req["method"], req.get("params") or {})}
-    except Exception as e:
-        answer = {"id": req["id"], "error": {"message": str(e)}}
-    print(json.dumps(answer), flush=True)</code></pre>
-  <p>That's all of it: read a request from a line, answer on a line.</p>
+fn handle(method: &amp;str, params: &amp;Value, data_dir: &amp;mut PathBuf) -&gt; Result&lt;Value, String&gt; {
+    let song = &amp;params[&quot;track&quot;];
+    let artist_title = format!(&quot;{} - {}&quot;, song[&quot;artist&quot;].as_str().unwrap_or(&quot;&quot;), song[&quot;title&quot;].as_str().unwrap_or(&quot;&quot;));
+    Ok(match method {
+        &quot;manifest&quot; =&gt; json!({
+            &quot;id&quot;: &quot;now-playing&quot;, &quot;name&quot;: &quot;Now Playing Log&quot;, &quot;version&quot;: &quot;1.0.0&quot;,
+            &quot;author&quot;: &quot;You&quot;, &quot;description&quot;: &quot;Remembers what you play&quot;,
+            &quot;events&quot;: [&quot;track_started&quot;],
+        }),
+        &quot;init&quot; =&gt; {
+            *data_dir = PathBuf::from(params[&quot;data_dir&quot;].as_str().unwrap_or(&quot;.&quot;));
+            providers()
+        }
+        &quot;list_providers&quot; =&gt; providers(),
+        &quot;event&quot; =&gt; {
+            let mut log = std::fs::OpenOptions::new().create(true).append(true)
+                .open(data_dir.join(&quot;played.txt&quot;)).map_err(|e| e.to_string())?;
+            writeln!(log, &quot;{artist_title}&quot;).map_err(|e| e.to_string())?;
+            json!({})
+        }
+        &quot;action&quot; if params[&quot;action_id&quot;] == &quot;bandcamp&quot; =&gt; {
+            let q: String = url::form_urlencoded::byte_serialize(artist_title.as_bytes()).collect();
+            json!({ &quot;open_url&quot;: format!(&quot;https://bandcamp.com/search?q={q}&quot;) })
+        }
+        other =&gt; return Err(format!(&quot;unknown method {other}&quot;)),
+    })
+}
+
+fn providers() -&gt; Value {
+    json!([{ &quot;id&quot;: &quot;log&quot;, &quot;name&quot;: &quot;Now Playing Log&quot;, &quot;enabled&quot;: true,
+             &quot;actions&quot;: [{ &quot;id&quot;: &quot;bandcamp&quot;, &quot;label&quot;: &quot;Find on Bandcamp&quot; }] }])
+}</code></pre>
+  <p>That's all of it: read a request from a line, answer on a line. Build it and rename the program to <code>.anp</code>:</p>
+<pre><code>cargo build --release
+copy targetelease
+ow-playing.exe now-playing.anp</code></pre>
 
   <h2 id="install">Install it</h2>
   <ol>
@@ -134,36 +162,27 @@ for line in sys.stdin:
     <li>Pick your file. Anora copies it into its own folder, so you can keep editing the original and install it again.</li>
     <li>It starts straight away. Turn it off and on with its switch, or remove it, in the same place.</li>
   </ol>
-  <p>Anora runs a file by its kind:</p>
-  <table>
-    <thead><tr><th>File</th><th>Started with</th></tr></thead>
-    <tbody>
-      <tr><td><code>.py</code></td><td>Python 3 (<code>py -3</code> on Windows, <code>python3</code> elsewhere). Needs Python from python.org.</td></tr>
-      <tr><td><code>.js</code> <code>.mjs</code></td><td>Node.js. Needs Node from nodejs.org.</td></tr>
-      <tr><td><code>.anp</code></td><td>Itself: a program you compiled, in any language. It may start with the 4 bytes <code>ANP1</code>.</td></tr>
-    </tbody>
-  </table>
-  <p>Every kind is started with the argument <code>--stdio</code>, in the folder the file is in.</p>
+  <p>Anora only installs <code>.anp</code> files: your compiled Rust program, renamed. It may start with the 4 bytes <code>ANP1</code>. Anora starts it with the argument <code>--stdio</code>.</p>
 
   <h2 id="protocol">How Anora talks to it</h2>
   <p>Anora writes one JSON request per line to the extension's <strong>stdin</strong> and reads one JSON answer per line from its <strong>stdout</strong>. Requests are sent one at a time, so an extension never has to handle two at once.</p>
 <pre><code>→ {"id": 4, "method": "search", "params": {"provider_id": "radio", "query": "nina simone", "limit": 20}}
 ← {"id": 4, "result": [ …tracks… ]}
 ← {"id": 4, "error": {"message": "The service didn't answer"}}</code></pre>
-  <div class="note"><p><strong>Write nothing else to stdout.</strong> A stray <code>print</code> breaks the conversation. Logs go to stderr; in Python, <code>sys.stdout = sys.stderr</code> after saving the real stdout is an easy way to be safe.</p></div>
+  <div class="note"><p><strong>Write nothing else to stdout.</strong> A stray <code>println!</code> breaks the conversation. Log with <code>eprintln!</code>; it goes to stderr.</p></div>
   <p>When the extension starts, Anora asks for <code>manifest</code>, then calls <code>init</code> with two folders: <code>data_dir</code>, the extension's own folder for anything it keeps, and <code>config_dir</code>, a folder the user chose (only if the manifest has a <code>config_label</code>). <code>init</code> answers with the providers list.</p>
 
   <h2 id="source">A music source</h2>
   <p>A provider with <code>has_search</code> gets a search box on the extension's page. Answer with tracks:</p>
-<pre><code>if method == "search":
-    return [{"id": "42", "name": "Feeling Good", "artists": "Nina Simone",
-             "album_name": "I Put a Spell on You", "duration_ms": 177000,
-             "cover_url": "https://…/cover.jpg",
-             "extra": {"page": "https://…"}}]</code></pre>
+<pre><code>"search" =&gt; json!([{
+    "id": "42", "name": "Feeling Good", "artists": "Nina Simone",
+    "album_name": "I Put a Spell on You", "duration_ms": 177000,
+    "cover_url": "https://…/cover.jpg",
+    "extra": { "page": "https://…" },
+}]),</code></pre>
   <p><code>extra</code> is yours: Anora hands it back untouched in <code>stream</code> and <code>download</code>, so keep whatever you need to fetch the song there.</p>
   <p>With <code>has_stream</code>, a click plays the song. Answer <code>stream</code> with a link Anora can fetch, or a file you made:</p>
-<pre><code>if method == "stream":
-    return {"url": "https://…/song.mp3"}     # or {"file_path": "C:/…/song.flac"}</code></pre>
+<pre><code>"stream" =&gt; json!({ "url": "https://…/song.mp3" }), // or { "file_path": "C:/…/song.flac" }</code></pre>
   <p>With <code>has_download</code>, the song menu offers it. Save the file into <code>output_dir</code>, tag it when <code>embed_metadata</code> is true, and answer with its path: <code>{"file_path": "…"}</code>. Anora reads the finished file's tags.</p>
 
   <h2 id="reference">Reference</h2>
@@ -214,7 +233,7 @@ for line in sys.stdin:
 
   <h2 id="test">Testing</h2>
   <p>You don't need Anora to try an extension: pipe requests into it.</p>
-<pre><code>echo {"id":1,"method":"manifest","params":{}} | py -3 now_playing.py --stdio</code></pre>
+<pre><code>echo {"id":1,"method":"manifest","params":{}} | now-playing.anp --stdio</code></pre>
   <p>Inside Anora, an extension that fails to start shows its error in Settings › Extensions, and what it writes to stderr appears in Anora's log, <code>%APPDATA%\Anora\anora.log</code>.</p>
 
   <h2 id="rules">Rules</h2>

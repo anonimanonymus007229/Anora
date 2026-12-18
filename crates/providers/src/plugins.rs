@@ -1,7 +1,6 @@
 //! Generic external plugin host (newline-delimited JSON-RPC over stdio).
 //!
-//! Any standalone plugin can be loaded by path: a program (`.anp`), or a
-//! Python (`.py`) or Node.js (`.js`, `.mjs`) script run by that interpreter.
+//! A plugin is a compiled Rust program shipped as an `.anp` file.
 //! Anora knows nothing about the plugin's internals, APIs, or protocols — the
 //! plugin advertises its own manifest, providers, qualities and what each
 //! provider can do: search, download, stream, lyrics, playlists, song-menu
@@ -280,61 +279,28 @@ fn prepare_plugin_binary(path: &Path, data_dir: &Path) -> Result<PathBuf> {
     Ok(cached)
 }
 
-/// The ways to start the extension at `path`, first choice first: a script
-/// by its interpreter (each one this OS might have), a program as itself.
-fn launchers(path: &Path, data_dir: &Path) -> Result<Vec<Vec<std::ffi::OsString>>> {
-    let ext = path.extension().and_then(|e| e.to_str()).unwrap_or("").to_lowercase();
-    let script = path.as_os_str().to_owned();
-    let with = |interp: &[&str]| -> Vec<std::ffi::OsString> { interp.iter().map(Into::into).chain([script.clone()]).collect() };
-    Ok(match ext.as_str() {
-        "py" if cfg!(windows) => vec![with(&["py", "-3"]), with(&["python"])],
-        "py" => vec![with(&["python3"]), with(&["python"])],
-        "js" | "mjs" | "cjs" => vec![with(&["node"])],
-        _ => vec![vec![prepare_plugin_binary(path, data_dir)?.into_os_string()]],
-    })
-}
-
-/// What to install for a script extension that wouldn't start.
-fn missing_interpreter(path: &Path) -> &'static str {
-    match path.extension().and_then(|e| e.to_str()).unwrap_or("").to_lowercase().as_str() {
-        "py" => "This extension is a Python script: install Python 3 from python.org",
-        "js" | "mjs" | "cjs" => "This extension is a JavaScript file: install Node.js from nodejs.org",
-        _ => "This extension couldn't be started",
-    }
-}
-
 impl PluginRuntime {
     pub fn spawn(path: &Path, data_dir: &Path, config_dir: Option<&str>) -> Result<(Arc<Self>, Vec<PluginProvider>)> {
         if !path.is_file() {
             bail!("Plugin file not found: {}", path.display());
         }
-        let mut child = None;
-        for argv in launchers(path, data_dir)? {
-            let mut cmd = Command::new(&argv[0]);
-            cmd.args(&argv[1..])
-                .arg("--stdio")
-                .stdin(Stdio::piped())
-                .stdout(Stdio::piped())
-                .stderr(Stdio::inherit());
-            if let Some(dir) = path.parent() {
-                cmd.current_dir(dir);
-            }
-            #[cfg(windows)]
-            {
-                use std::os::windows::process::CommandExt;
-                cmd.creation_flags(0x0800_0000);
-            }
-            match cmd.spawn() {
-                Ok(c) => {
-                    child = Some(c);
-                    break;
-                }
-                // This interpreter isn't installed: try the next one.
-                Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
-                Err(e) => return Err(e).with_context(|| format!("starting plugin {}", path.display())),
-            }
+        if !path.extension().is_some_and(|e| e.eq_ignore_ascii_case("anp")) {
+            bail!("Extensions are Rust programs packed as .anp files; {} isn't one", path.display());
         }
-        let Some(mut child) = child else { bail!("{}", missing_interpreter(path)) };
+        let exec_path = prepare_plugin_binary(path, data_dir)?;
+        let mut cmd = Command::new(&exec_path);
+        cmd.arg("--stdio")
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::inherit());
+        #[cfg(windows)]
+        {
+            use std::os::windows::process::CommandExt;
+            cmd.creation_flags(0x0800_0000);
+        }
+        let mut child = cmd
+            .spawn()
+            .with_context(|| format!("starting plugin {}", path.display()))?;
         let stdin = child.stdin.take().context("plugin stdin missing")?;
         let stdout = BufReader::new(child.stdout.take().context("plugin stdout missing")?);
         let io = Mutex::new(RpcIo { child, stdin, stdout });
@@ -536,13 +502,13 @@ mod tests {
     use super::*;
 
     #[test]
-    fn scripts_start_with_their_interpreter() {
-        let dir = std::env::temp_dir();
-        let py = launchers(Path::new("ext.py"), &dir).unwrap();
-        assert_eq!(py[0].last().unwrap(), "ext.py");
-        assert!(py.iter().all(|argv| argv[0] != "ext.py"), "a script is never run as a program");
-        let js = launchers(Path::new("ext.MJS"), &dir).unwrap();
-        assert_eq!(js, vec![vec![std::ffi::OsString::from("node"), "ext.MJS".into()]]);
+    fn only_anp_files_load() {
+        let dir = std::env::temp_dir().join("anora-only-anp");
+        std::fs::create_dir_all(&dir).unwrap();
+        let script = dir.join("ext.py");
+        std::fs::write(&script, "print()").unwrap();
+        let err = PluginRuntime::spawn(&script, &dir, None).err().unwrap().to_string();
+        assert!(err.contains(".anp"), "{err}");
     }
 
     #[test]
