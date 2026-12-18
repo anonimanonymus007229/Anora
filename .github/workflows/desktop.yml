@@ -50,14 +50,18 @@ jobs:
           cat $p/DEBIAN/control
           dpkg-deb --root-owner-group --build $p anora_${v}_amd64.deb
 
-          # AppImage: one file that runs on its own.
+          # AppImage: one file that runs on its own (bundle shared libraries with linuxdeploy).
           a=Anora.AppDir
-          install -Dm755 target/release/anora $a/usr/bin/anora
-          cp packaging/linux/anora.desktop crates/ui/assets/anora.png $a/
-          ln -s usr/bin/anora $a/AppRun
-          curl -fsSLo appimagetool https://github.com/AppImage/appimagetool/releases/download/continuous/appimagetool-x86_64.AppImage
-          chmod +x appimagetool
-          ARCH=x86_64 APPIMAGE_EXTRACT_AND_RUN=1 ./appimagetool $a Anora-$v-x86_64.AppImage
+          curl -fsSLo linuxdeploy https://github.com/linuxdeploy/linuxdeploy/releases/download/continuous/linuxdeploy-x86_64.AppImage
+          chmod +x linuxdeploy
+          VERSION=$v OUTPUT=Anora-$v-x86_64.AppImage LDAI_OUTPUT=Anora-$v-x86_64.AppImage \
+            APPIMAGE_EXTRACT_AND_RUN=1 ./linuxdeploy \
+            --appdir $a \
+            --executable target/release/anora \
+            --desktop-file packaging/linux/anora.desktop \
+            --icon-file crates/ui/assets/anora.png \
+            --output appimage
+          test -f Anora-$v-x86_64.AppImage
 
           echo "ASSETS=anora_${v}_amd64.deb Anora-$v-x86_64.AppImage" >> $GITHUB_ENV
       - uses: actions/upload-artifact@v4
