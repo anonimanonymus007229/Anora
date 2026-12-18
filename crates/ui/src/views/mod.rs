@@ -113,7 +113,8 @@ impl Render for Anora {
             .when(panel_open, |d| d.child(side_host))
             .when(self.full_screen.is_some(), |d| d.child(full_host))
             .when(self.nerd_stats_open, |d| d.child(self.render_nerd_stats(cx)))
-            .when(self.suggestions.is_some(), |d| d.child(self.render_suggestions(window, cx)))
+            // Only under the search page's field: never left over another page.
+            .when(self.suggestions.is_some() && self.full_screen.is_none() && matches!(self.route(), Route::Search { .. }), |d| d.child(self.render_suggestions(window, cx)))
             .when_some(self.onboarding, |d, step| d.child(self.render_onboarding(step, cx)))
             .children(self.render_update(cx))
             // The frameless window's drag strip and controls, over everything (web `--z-web-chrome`).
@@ -456,6 +457,10 @@ impl Anora {
             .border_color(p.divider)
             .shadow_lg()
             .occlude()
+            .on_mouse_down_out(cx.listener(|this, _: &MouseDownEvent, _, cx| {
+                this.close_suggestions();
+                cx.notify();
+            }))
             .children(queries)
             .when(!items.is_empty(), |d| d.child(div().my(px(4.0)).h(px(1.0)).bg(p.divider)))
             .children(items)

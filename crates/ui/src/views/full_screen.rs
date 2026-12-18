@@ -44,7 +44,8 @@ pub struct FullScreenMotion {
     pub pill_art: Rc<Cell<Option<Bounds<Pixels>>>>,
     art_slot: Rc<Cell<Option<Bounds<Pixels>>>>,
     /// Whether the cover is at full size, and since when.
-    art_playing: (bool, Instant),
+    /// Playing or not, since when, and the cover's scale at that moment.
+    art_playing: (bool, Instant, f32),
     pub mesh: crate::mesh::Mesh,
     /// A pull down from the top.
     pull: Option<Pull>,
@@ -65,7 +66,7 @@ impl Default for FullScreenMotion {
             pill: Rc::new(Cell::new(None)),
             pill_art: Rc::new(Cell::new(None)),
             art_slot: Rc::new(Cell::new(None)),
-            art_playing: (true, Instant::now() - Duration::from_secs(5)),
+            art_playing: (true, Instant::now() - Duration::from_secs(5), 1.0),
             mesh: Default::default(),
             pull: None,
             pull_release: None,
@@ -257,18 +258,24 @@ impl Anora {
 
         // ---- the cover
         let narrow = vw < 768.0;
-        let art = if narrow { (vw * 0.84).min(vh - 330.0).min(420.0) } else { (vw * 0.32).min(vh - 330.0).min(720.0) }.max(140.0);
-        if self.fs.art_playing.0 != playing {
-            self.fs.art_playing = (playing, now);
+        // Even sizes keep the centred cover on whole pixels, so it doesn't wobble as it scales.
+        let even = |x: f32| (x / 2.0).round() * 2.0;
+        let art = even(if narrow { (vw * 0.84).min(vh - 330.0).min(420.0) } else { (vw * 0.32).min(vh - 330.0).min(720.0) }.max(140.0));
+        let swing_at = |since: f32| bezier(0.34, 1.3, 0.64, 1.0)((since / 450.0).clamp(0.0, 1.0));
+        let (was_playing, start, from) = self.fs.art_playing;
+        if was_playing != playing {
+            // Turn around from wherever the cover is now, not from the far end.
+            let t = now.duration_since(start).as_secs_f32() * 1000.0;
+            let current = lerp(from, if was_playing { 1.0 } else { 0.92 }, swing_at(t));
+            self.fs.art_playing = (playing, now, current);
         }
         let since = now.duration_since(self.fs.art_playing.1).as_secs_f32() * 1000.0;
-        let swing = bezier(0.34, 1.3, 0.64, 1.0)((since / 450.0).clamp(0.0, 1.0));
         if since < 450.0 {
             // Paused, nothing else asks for frames: the swing has to.
             window.request_animation_frame();
         }
-        let scale = if playing { lerp(0.92, 1.0, swing) } else { lerp(1.0, 0.92, swing) };
-        let shown = art * scale;
+        let scale = lerp(self.fs.art_playing.2, if playing { 1.0 } else { 0.92 }, swing_at(since));
+        let shown = even(art * scale);
         let slot_sink = self.fs.art_slot.clone();
         let cover = |d: Option<&crate::art::Decoded>, side: f32, r: f32| {
             div()

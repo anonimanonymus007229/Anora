@@ -1104,6 +1104,7 @@ impl Anora {
     }
 
     pub fn navigate(&mut self, route: Route, cx: &mut Context<Self>) {
+        self.close_suggestions();
         if &route == self.route() {
             self.page_scroll.set_offset(point(px(0.0), px(0.0)));
             return;
@@ -1221,6 +1222,7 @@ impl Anora {
     }
 
     pub fn go_back(&mut self, cx: &mut Context<Self>) {
+        self.close_suggestions();
         if self.history.back() {
             self.ensure_page(cx);
             self.page_scroll.set_offset(point(px(0.0), px(-self.history.scroll())));
@@ -1229,6 +1231,7 @@ impl Anora {
     }
 
     pub fn go_forward(&mut self, cx: &mut Context<Self>) {
+        self.close_suggestions();
         if self.history.forward() {
             self.ensure_page(cx);
             self.page_scroll.set_offset(point(px(0.0), px(-self.history.scroll())));
@@ -1252,7 +1255,9 @@ impl Anora {
     /// Loads what `route` shows into the page cache, unless it is cached.
     pub fn load_route(&mut self, route: Route, cx: &mut Context<Self>) {
         let key = page_key(&route, &self.scope);
-        if matches!(route, Route::Settings | Route::SettingsPage { .. } | Route::Debug | Route::Extension { .. }) || self.pages.contains_key(&key) {
+        // A page that failed is asked for again when it's next opened, instead of staying broken.
+        let cached = self.pages.get(&key).is_some_and(|p| !matches!(p, Page::Failed(_)));
+        if matches!(route, Route::Settings | Route::SettingsPage { .. } | Route::Debug | Route::Extension { .. }) || cached {
             return;
         }
         self.pages.insert(key.clone(), Page::Loading);
@@ -1407,6 +1412,7 @@ impl Anora {
                         }
                         // On a failure the last suggestions stay up rather than vanishing.
                         match s {
+                            Ok(s) if s.queries.is_empty() && s.items.is_empty() => this.suggestions = None,
                             Ok(s) => this.suggestions = Some(s),
                             Err(e) => log::info!("search suggestions: {e:#}"),
                         }
@@ -1423,9 +1429,14 @@ impl Anora {
         }
     }
 
-    pub fn submit_search(&mut self, query: String, cx: &mut Context<Self>) {
+    /// Hides the suggestions and drops any still on their way.
+    pub fn close_suggestions(&mut self) {
         self.suggestions = None;
         self.suggest_seq += 1;
+    }
+
+    pub fn submit_search(&mut self, query: String, cx: &mut Context<Self>) {
+        self.close_suggestions();
         if let Route::Search { query: current } = self.route() {
             if current == &query {
                 return;
@@ -1441,6 +1452,7 @@ impl Anora {
     }
 
     pub fn set_scope(&mut self, scope: Scope, cx: &mut Context<Self>) {
+        self.close_suggestions();
         self.scope = scope;
         self.ensure_page(cx);
         cx.notify();
