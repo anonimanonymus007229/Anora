@@ -42,6 +42,7 @@ h1, h2, h3, p { margin: 0; }
 .nav-links { display: flex; gap: 4px; }
 .nav-links a { text-decoration: none; color: var(--text-2); font-size: 15px; font-weight: 500; padding: 8px 12px; border-radius: 10px; transition: color 0.2s, background 0.2s; }
 .nav-links a:hover { color: var(--text); background: rgba(255, 255, 255, 0.06); }
+.nav-links a[aria-current="page"] { color: var(--text); background: rgba(255, 255, 255, 0.06); }
 .nav-end { grid-column: 3; justify-self: end; display: flex; align-items: center; gap: 6px; }
 .nav-gh { text-decoration: none; color: var(--text-2); font-weight: 500; font-size: 15px; padding: 8px 12px; border-radius: 10px; }
 .nav-gh:hover { color: var(--text); }
