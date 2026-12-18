@@ -1,0 +1,8 @@
+[Desktop Entry]
+Type=Application
+Name=Anora
+Comment=Music player for YouTube Music, Spotify and your own files
+Exec=anora
+Icon=anora
+Categories=AudioVideo;Audio;Player;
+StartupWMClass=anora

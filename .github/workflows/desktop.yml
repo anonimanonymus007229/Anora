@@ -1,0 +1,81 @@
+# Builds Anora for macOS and Linux and attaches them to a release.
+# The Windows installer is built and uploaded by hand (Inno Setup).
+name: macOS and Linux
+
+on:
+  release:
+    types: [published]
+  workflow_dispatch:
+  push:
+    branches: [platforms]
+
+permissions:
+  contents: write
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  linux:
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - name: System libraries
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libxkbcommon-dev libxkbcommon-x11-dev libwayland-dev libx11-xcb-dev libxcb1-dev \
+            libfontconfig-dev libfreetype-dev libasound2-dev libdbus-1-dev libssl-dev libvulkan-dev libzstd-dev pkg-config
+      - run: cargo build --release -p anora
+      - run: cargo test --release -p anora -p providers
+      - name: Package
+        run: |
+          v=$(cargo pkgid -p anora | sed 's/.*[#@]//')
+          d=Anora-$v-linux-x86_64
+          mkdir -p $d
+          cp target/release/anora $d/
+          cp crates/ui/assets/anora.png $d/anora.png
+          cp packaging/linux/anora.desktop packaging/linux/install.sh $d/
+          chmod +x $d/install.sh
+          tar czf $d.tar.gz $d
+          echo "ASSET=$d.tar.gz" >> $GITHUB_ENV
+      - uses: actions/upload-artifact@v4
+        with: { name: linux, path: "${{ env.ASSET }}" }
+      - if: github.event_name == 'release'
+        run: gh release upload "${{ github.event.release.tag_name }}" "$ASSET" --clobber
+        env: { GH_TOKEN: "${{ github.token }}" }
+
+  macos:
+    runs-on: macos-14
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with: { targets: "aarch64-apple-darwin,x86_64-apple-darwin" }
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo build --release -p anora --target aarch64-apple-darwin
+      - run: cargo build --release -p anora --target x86_64-apple-darwin
+      - run: cargo test --release -p anora -p providers
+      - name: Package
+        run: |
+          v=$(cargo pkgid -p anora | sed 's/.*[#@]//')
+          app=Anora.app
+          mkdir -p $app/Contents/MacOS $app/Contents/Resources
+          lipo -create -output $app/Contents/MacOS/anora \
+            target/aarch64-apple-darwin/release/anora target/x86_64-apple-darwin/release/anora
+          sed "s/VERSION/$v/g" packaging/macos/Info.plist > $app/Contents/Info.plist
+          mkdir anora.iconset
+          for s in 16 32 128 256 512; do
+            sips -z $s $s crates/ui/assets/anora.png --out anora.iconset/icon_${s}x${s}.png >/dev/null
+            sips -z $((s*2)) $((s*2)) crates/ui/assets/anora.png --out anora.iconset/icon_${s}x${s}@2x.png >/dev/null
+          done
+          iconutil -c icns anora.iconset -o $app/Contents/Resources/anora.icns
+          # Ad-hoc signature: not notarized, so macOS asks the first time it opens.
+          codesign --force --deep --sign - $app
+          ditto -c -k --keepParent $app Anora-$v-macos-universal.zip
+          echo "ASSET=Anora-$v-macos-universal.zip" >> $GITHUB_ENV
+      - uses: actions/upload-artifact@v4
+        with: { name: macos, path: "${{ env.ASSET }}" }
+      - if: github.event_name == 'release'
+        run: gh release upload "${{ github.event.release.tag_name }}" "$ASSET" --clobber
+        env: { GH_TOKEN: "${{ github.token }}" }
