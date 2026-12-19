@@ -1671,6 +1671,53 @@ const EXTENSION_FILES: &[(&str, &[u8])] = &[
     ("icon/128.png", include_bytes!("../../../extension/icon/128.png")),
 ];
 
+/// Opens `dir` in the system file manager.
+///
+/// On Linux, clears `LD_LIBRARY_PATH` (so AppImage-bundled libraries don't
+/// interfere with host openers) and falls back through `xdg-open`, `gio open`,
+/// and common file managers when `inode/directory` isn't configured (e.g.
+/// minimal Hyprland/Sway setups).
+pub fn open_folder(dir: &std::path::Path) -> Result<()> {
+    #[cfg(target_os = "linux")]
+    {
+        let dir = dir.to_path_buf();
+        std::thread::spawn(move || {
+            let run = |bin: &str, args: &[&std::ffi::OsStr]| -> bool {
+                std::process::Command::new(bin)
+                    .args(args)
+                    .env_remove("LD_LIBRARY_PATH")
+                    .stdin(std::process::Stdio::null())
+                    .stdout(std::process::Stdio::null())
+                    .stderr(std::process::Stdio::null())
+                    .status()
+                    .is_ok_and(|s| s.success())
+            };
+            let p = dir.as_os_str();
+            if run("xdg-open", &[p]) || run("gio", &[std::ffi::OsStr::new("open"), p]) {
+                return;
+            }
+            for fm in ["nautilus", "dolphin", "thunar", "nemo", "pcmanfm", "caja"] {
+                if std::process::Command::new(fm)
+                    .arg(p)
+                    .env_remove("LD_LIBRARY_PATH")
+                    .stdin(std::process::Stdio::null())
+                    .stdout(std::process::Stdio::null())
+                    .stderr(std::process::Stdio::null())
+                    .spawn()
+                    .is_ok()
+                {
+                    return;
+                }
+            }
+        });
+        Ok(())
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        open::that_detached(dir).with_context(|| format!("opening {}", dir.display()))
+    }
+}
+
 /// Writes the extension to the data folder and opens it, for "Load unpacked".
 pub fn export_extension() -> Result<std::path::PathBuf> {
     let dir = storage::data_dir().join("browser-extension");
@@ -1681,7 +1728,7 @@ pub fn export_extension() -> Result<std::path::PathBuf> {
         }
         std::fs::write(&path, bytes)?;
     }
-    open::that_detached(&dir)?;
+    let _ = open_folder(&dir);
     Ok(dir)
 }
 

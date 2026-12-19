@@ -164,10 +164,13 @@ impl Anora {
             "Show Folder",
             true,
             self,
-            |a, _, _| {
-                if let Err(e) = crate::services::export_extension() {
-                    a.toast_error(format!("Couldn't write the extension: {e:#}"));
+            |a, _, cx| match crate::services::export_extension() {
+                Ok(dir) => {
+                    let path = dir.to_string_lossy().into_owned();
+                    cx.write_to_clipboard(ClipboardItem::new_string(path.clone()));
+                    a.toast(format!("Extension folder: {path} (copied to clipboard)"));
                 }
+                Err(e) => a.toast_error(format!("Couldn't write the extension: {e:#}")),
             },
             cx,
         );
