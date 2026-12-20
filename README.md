@@ -16,6 +16,7 @@
 ![Memory](https://img.shields.io/badge/memory-%3C%20250%20MB-3fb950?style=flat-square&labelColor=121110)
 ![No Electron](https://img.shields.io/badge/electron-none-c94fd8?style=flat-square&labelColor=121110)
 ![License](https://img.shields.io/badge/license-GPL--3.0-8a63d2?style=flat-square&labelColor=121110)
+[![Listed on Rustyard](https://rustyard.store/badge.svg)](https://rustyard.store/apps/anora/)
 
 [![Download](https://img.shields.io/badge/download-Anora--Setup.exe-f3ede2?style=for-the-badge&labelColor=161412)](https://github.com/skidium/Anora/releases/latest)
 
