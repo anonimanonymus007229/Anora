@@ -21,6 +21,7 @@ pub mod widgets;
 pub mod scrollbar;
 pub mod update;
 pub mod wrapped;
+pub mod cover;
 
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
@@ -116,6 +117,7 @@ impl Render for Anora {
             // Only under the search page's field: never left over another page.
             .when(self.suggestions.is_some() && self.full_screen.is_none() && matches!(self.route(), Route::Search { .. }), |d| d.child(self.render_suggestions(window, cx)))
             .when_some(self.onboarding, |d, step| d.child(self.render_onboarding(step, cx)))
+            .children(self.render_cover(window, cx))
             .children(self.render_update(cx))
             // The frameless window's drag strip and controls, over everything (web `--z-web-chrome`).
             .child(self.render_title_bar(window))
@@ -356,6 +358,7 @@ impl Anora {
             ("escape", _, _, _) => {
                 if self.autoscrolling() {
                     self.stop_autoscroll(cx);
+                } else if self.close_cover(cx) {
                 } else if self.suggestions.is_some() {
                     self.suggestions = None;
                 } else if self.nerd_stats_open {

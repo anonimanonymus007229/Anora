@@ -54,7 +54,6 @@ pub struct FullScreenMotion {
     /// Where a close started, when it started from a pull.
     pub close_from: Option<Frame>,
     last_viewport: (f32, f32),
-    volume_open: bool,
     /// The right-hand column shown and since when, for its column-in.
     column: Option<(FullScreenPanel, Instant)>,
 }
@@ -72,7 +71,6 @@ impl Default for FullScreenMotion {
             pull_release: None,
             close_from: None,
             last_viewport: (1280.0, 800.0),
-            volume_open: false,
             column: None,
         }
     }
@@ -582,8 +580,9 @@ impl Anora {
         let queue_on = panel == FullScreenPanel::Queue;
         let fullscreen = window.is_fullscreen();
         let level = if self.settings.playback.muted { 0.0 } else { self.settings.playback.volume };
-        let volume_open = self.fs.volume_open;
-        let vol_knob = self.knob(Knob::FullVolume, Some(96.0), p.primary, p.quaternary, cx);
+        let volume_open = self.volume_open;
+        // Left of the speaker (32) and Up Next (32), 4 apart, then 8 clear.
+        let vol_slider = self.render_volume_slider(Knob::FullVolume, level, 76.0, 0.0, window, cx);
         let corners = div()
             .absolute()
             .inset_0()
@@ -645,13 +644,8 @@ impl Anora {
                     .flex()
                     .items_center()
                     .gap(px(4.0))
-                    .on_hover(cx.listener(|this, hovered: &bool, _, cx| {
-                        if !*hovered {
-                            this.fs.volume_open = false;
-                            cx.notify();
-                        }
-                    }))
-                    .when(volume_open, |d| d.child(div().w(px(96.0)).mr(px(4.0)).child(vol_knob)))
+                    .on_hover(cx.listener(|this, hovered: &bool, _, cx| this.hover_volume_group(*hovered, cx)))
+                    .child(vol_slider)
                     .child(
                         div()
                             .id("fs-volume")
@@ -665,10 +659,10 @@ impl Anora {
                             .child(transport::volume_icon(level, 18.0, if volume_open { p.primary } else { p.secondary }))
                             .on_hover(cx.listener(|this, hovered: &bool, _, cx| {
                                 if *hovered {
-                                    this.fs.volume_open = true;
-                                    cx.notify();
+                                    this.open_volume(cx);
                                 }
                             }))
+                            .on_scroll(cx.listener(|this, ev: &ScrollEvent, _, cx| this.scroll_volume(ev, cx)))
                             .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.toggle_mute(cx))),
                     )
                     .child(chrome("fs-queue", "t-up-next", 18.0, queue_on).on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.toggle_full_screen_panel(FullScreenPanel::Queue, cx)))),

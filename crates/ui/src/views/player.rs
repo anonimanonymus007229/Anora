@@ -164,7 +164,7 @@ impl Anora {
                         cx.stop_propagation();
                     })),
             )
-            .child(self.render_volume_slider(level, window, cx))
+            .child(self.render_volume_slider(Knob::Volume, level, 33.0, -2.0, window, cx))
             .child(
                 action("mute", super::transport::volume_icon(level, 20.0, if muted { p.primary } else { p.secondary }).into_any_element(), muted, false, volume_open)
                     .on_hover(cx.listener(|this, hovered: &bool, _, cx| {
@@ -172,6 +172,7 @@ impl Anora {
                             this.open_volume(cx);
                         }
                     }))
+                    .on_scroll(cx.listener(|this, ev: &ScrollEvent, _, cx| this.scroll_volume(ev, cx)))
                     .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
                         this.toggle_mute(cx);
                         cx.stop_propagation();
@@ -390,7 +391,8 @@ impl Anora {
     /// The volume level that slides out beside the speaker (web
     /// `VolumeControl`): 96px wide, 33px in from the group's right edge, over
     /// the buttons it fades out; 8px to the right and clear while closed.
-    fn render_volume_slider(&mut self, level: f32, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+    /// `right`/`top` place it in its group; full screen shares it as `FullVolume`.
+    pub fn render_volume_slider(&mut self, knob: Knob, level: f32, right: f32, top: f32, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let p = self.palette;
         let open = self.volume_open;
         let version = self.volume_version;
@@ -398,25 +400,25 @@ impl Anora {
             return div().into_any_element();
         }
         let bounds = self.knob_bounds.clone();
-        let dragging = matches!(self.drag, Some((Knob::Volume, _)));
-        let level = if dragging { self.knob_value(Knob::Volume) } else { level };
+        let hover = if knob == Knob::FullVolume { "fs-volume" } else { "volume" };
+        let dragging = matches!(self.drag, Some((k, _)) if k == knob);
+        let level = if dragging { self.knob_value(knob) } else { level };
         let catcher = canvas(move |b, _, _| {
-            bounds.borrow_mut().insert(Knob::Volume, b);
+            bounds.borrow_mut().insert(knob, b);
         }, |_, _, _, _| {})
         .absolute()
         .size_full();
         let mut el = div()
-            .id("volume-hit")
-            .group("vol")
+            .id(hover)
             .absolute()
-            .top(px(-2.0))
+            .top(px(top))
             .h(px(32.0))
             .w(px(96.0))
             .flex()
             .items_center()
             .child(catcher)
             .child({
-                let t = self.hover_t("volume", dragging, window);
+                let t = self.hover_t(hover, dragging, window);
                 let h = crate::motion::lerp(4.0, 8.0, t);
                 div()
                     .w_full()
@@ -425,26 +427,21 @@ impl Anora {
                     .bg(p.quaternary)
                     .child(crate::app::fill_bar(level, h, if t > 0.5 { p.primary } else { p.secondary }))
             })
-            .on_hover(cx.listener(|this, on: &bool, _, cx| this.set_hover("volume", *on, cx)));
+            .on_hover(cx.listener(move |this, on: &bool, _, cx| this.set_hover(hover, *on, cx)));
         if open {
             el = el
-                .on_mouse_down(MouseButton::Left, cx.listener(|this, ev: &MouseDownEvent, _, cx| {
-                    this.drag = Some((Knob::Volume, this.knob_value(Knob::Volume)));
+                .on_mouse_down(MouseButton::Left, cx.listener(move |this, ev: &MouseDownEvent, _, cx| {
+                    this.drag = Some((knob, this.knob_value(knob)));
                     this.drag_to(ev.position, cx);
                     cx.stop_propagation();
                 }))
                 .on_click(|_, _, cx| cx.stop_propagation())
-                .on_scroll(cx.listener(|this, ev: &ScrollEvent, _, cx| {
-                    let dy = f32::from(ev.delta.pixel_delta(px(16.0)).y);
-                    let v = this.settings.playback.volume + if dy > 0.0 { 0.05 } else { -0.05 };
-                    this.set_volume(v.clamp(0.0, 1.0), cx);
-                    this.open_volume(cx);
-                }));
+                .on_scroll(cx.listener(|this, ev: &ScrollEvent, _, cx| this.scroll_volume(ev, cx)));
         }
         let (from, to) = if open { (0.0, 1.0) } else { (1.0, 0.0) };
         el.with_animation(SharedString::from(format!("vol-{version}")), Animation::new(crate::motion::ms(150)), move |el, t| {
             let v = crate::motion::lerp(from, to, crate::motion::Curve::Ease.apply(t));
-            el.opacity(v).right(px(33.0 - 8.0 * (1.0 - v)))
+            el.opacity(v).right(px(right - 8.0 * (1.0 - v)))
         })
         .into_any_element()
     }

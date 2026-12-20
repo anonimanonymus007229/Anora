@@ -128,7 +128,20 @@ impl Anora {
                                 .bg(linear_gradient(180.0, linear_color_stop(c.opacity(0.85), 0.0), linear_color_stop(p.page_bg.opacity(0.0), 1.0))),
                         )
                     })
-                    .child(div().shadow_lg().rounded(px(size::R_ART_LARGE)).child(art_el))
+                    .child({
+                        let slot = self.cover.slot.clone();
+                        let thumb = header.thumbnail.clone();
+                        div()
+                            .id("header-art")
+                            .relative()
+                            .shadow_lg()
+                            .rounded(px(size::R_ART_LARGE))
+                            .child(canvas(move |b, _, _| slot.set(Some(b)), |_, _, _, _| {}).absolute().inset_0())
+                            .child(art_el)
+                            .when_some(thumb, |d, thumb| {
+                                d.cursor_pointer().on_click(cx.listener(move |this, _: &ClickEvent, _, cx| this.open_cover(thumb.clone(), cx)))
+                            })
+                    })
                     .child(
                         div()
                             .flex()

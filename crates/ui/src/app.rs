@@ -283,6 +283,7 @@ pub struct Anora {
     pub wrapped_hidden: Option<i32>,
     pub lyric_view: crate::views::lyrics::LyricView,
     pub fs: crate::views::full_screen::FullScreenMotion,
+    pub cover: crate::views::cover::CoverZoom,
     /// The window's separately drawn parts (see `views::hosts`).
     pub hosts: Option<crate::views::hosts::Hosts>,
     /// Each shelf's sideways position, by shelf key.
@@ -560,6 +561,7 @@ impl Anora {
             wrapped_hidden,
             lyric_view: Default::default(),
             fs: Default::default(),
+            cover: Default::default(),
             hosts: None,
             shelf_scroll: HashMap::new(),
             page_frames: false,
@@ -1147,6 +1149,14 @@ impl Anora {
         }
     }
 
+    /// A wheel over the speaker or its level: 5% a notch, revealing the level.
+    pub fn scroll_volume(&mut self, ev: &ScrollEvent, cx: &mut Context<Self>) {
+        let dy = f32::from(ev.delta.pixel_delta(px(16.0)).y);
+        let v = self.settings.playback.volume + if dy > 0.0 { 0.05 } else { -0.05 };
+        self.set_volume(v.clamp(0.0, 1.0), cx);
+        self.open_volume(cx);
+    }
+
     /// The pointer entering or leaving the pill's actions: leaving closes the
     /// level after a moment's grace (web `VOLUME_LEAVE_GRACE_MS`, 450ms).
     pub fn hover_volume_group(&mut self, hovered: bool, cx: &mut Context<Self>) {
@@ -1157,7 +1167,7 @@ impl Anora {
         cx.spawn(async move |this, cx| {
             cx.background_executor().timer(std::time::Duration::from_millis(450)).await;
             let _ = this.update(cx, |this, cx| {
-                if !this.volume_hovered && this.volume_open && !matches!(this.drag, Some((Knob::Volume, _))) {
+                if !this.volume_hovered && this.volume_open && !matches!(this.drag, Some((Knob::Volume | Knob::FullVolume, _))) {
                     this.volume_open = false;
                     this.volume_version += 1;
                     cx.notify();
