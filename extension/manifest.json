@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "Anora Desktop Sign-in",
-  "version": "1.7.1",
+  "version": "1.7.2",
   "description": "Signs the Anora desktop app in with this browser's YouTube Music and Spotify sessions.",
   "permissions": ["cookies", "storage", "alarms"],
   "host_permissions": [
