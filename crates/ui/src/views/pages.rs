@@ -309,7 +309,22 @@ impl Anora {
                         .pb(px(16.0))
                         .child(pill_button("play-tracks", Some("play"), "Play", true, self, move |a, _, cx| a.play_list(&t1, 0, s1.clone(), cx), cx))
                         .child(pill_button("shuffle-tracks", Some("shuffle"), "Shuffle", true, self, move |a, _, cx| a.shuffle_list(&t2, s2.clone(), cx), cx))
-                        .child(list_search(self, cx)),
+                        .child(list_search(self, cx))
+                        .when(section == Some(LibrarySection::Local), |d| {
+                            use state::LocalSort::*;
+                            let sorts = [(Artist, "Artist"), (Title, "Title"), (Album, "Album"), (Newest, "Newest"), (Oldest, "Oldest")];
+                            d.child(div().flex_1()).child(segmented(
+                                "local-sort",
+                                sorts.into_iter().map(|(v, l)| (v, l.into())).collect(),
+                                &self.settings.library.local_sort,
+                                self,
+                                |a, v, cx| {
+                                    a.update_settings(cx, |s| s.library.local_sort = v);
+                                    a.reload(cx);
+                                },
+                                cx,
+                            ))
+                        }),
                 )
                 .child(list)
                 .when_some(no_match, |d, _| d.child(div().py(px(20.0)).ty(ty::BODY).text_color(p.secondary).child("No songs match your search.")))
@@ -492,7 +507,7 @@ impl Anora {
     }
 
     fn spotify_playlist(&mut self, pl: &providers::spotify::SpotifyPlaylist, tracks: &[Track], matching: bool, cx: &mut Context<Self>) -> AnyElement {
-        let matched = tracks.iter().filter(|t| t.unavailable.is_none()).count();
+        let matched = tracks.iter().filter(|t| t.playable()).count();
         let header = HeaderInfo {
             title: pl.name.clone(),
             subtitle: pl.owner.clone(),

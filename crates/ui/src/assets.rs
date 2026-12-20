@@ -13,7 +13,7 @@ gpui_kit::assets::icon_assets!(pub Icons, [
     Folder, FolderOpen, Moon, Sun, LogIn, LogOut, Check, Timer, SlidersHorizontal, Gauge, AudioLines,
     Trash, Square, SquarePlay, HardDrive, ListVideo, Copy, ExternalLink, Headphones, Plug, Gamepad2,
     RefreshCw, CircleAlert, Star, Rewind, FastForward, Monitor, Album, Captions, ArrowLeft, ArrowRight,
-    Loader, LoaderCircle, Equal, Link, Share2, Bug
+    Loader, LoaderCircle, Equal, Link, Share2, Bug, Pencil, ArrowRightLeft
 ]);
 
 include!(concat!(env!("OUT_DIR"), "/web_assets.rs"));

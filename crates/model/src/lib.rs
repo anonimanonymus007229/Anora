@@ -101,6 +101,10 @@ pub enum Unavailable {
     Matching,
     /// Looked for and not found.
     Missing,
+    /// YouTube Music greys it out for this account (often every song, for
+    /// accounts where YouTube restricts the catalogue). It is still tried:
+    /// Anora fetches streams apart from the account, and says so if it can't.
+    Greyed,
 }
 
 /// A song in a track list (album, playlist, artist top songs, queue).
@@ -129,7 +133,7 @@ impl Track {
     }
 
     pub fn playable(&self) -> bool {
-        self.unavailable.is_none()
+        matches!(self.unavailable, None | Some(Unavailable::Greyed))
     }
 }
 

@@ -592,17 +592,34 @@ impl Anora {
                     .child(self.field("language", 80.0))
                     .child(self.field("region", 80.0))
                     .child(pill_button("locale-save", None, "Apply", false, self, |a, _, cx| {
+                        use providers::youtube::{language_code, region_code};
                         let (l, r) = (a.field_value("language", cx), a.field_value("region", cx));
+                        if !l.trim().is_empty() && language_code(&l).is_none() {
+                            return a.toast_error(format!("YouTube doesn't know the language \"{}\". Use a code such as en, de, pt-BR or zh-TW.", l.trim()));
+                        }
+                        if !r.trim().is_empty() && region_code(&r).is_none() {
+                            return a.toast_error(format!("YouTube doesn't know the region \"{}\". Use a two-letter code such as US, GB, IN or DE.", r.trim()));
+                        }
                         a.update_settings(cx, |s| {
-                            if !l.is_empty() {
-                                s.content.language = l;
+                            if let Some(l) = language_code(&l) {
+                                s.content.language = l.into();
                             }
-                            if !r.is_empty() {
-                                s.content.region = r.to_uppercase();
+                            if let Some(r) = region_code(&r) {
+                                s.content.region = r.into();
                             }
                         });
                     }, cx))
                     .into_any_element(),
+            ),
+            row(
+                self,
+                "Favourites on YouTube Music",
+                "On: the star adds songs to Liked Music on your YouTube Music account. Off, or signed out: to the Favourites playlist on this computer. Songs from your files and extensions always go to Favourites.",
+                switch("fav-youtube", self.settings.library.favourites_on_youtube, self, |a, on, cx| {
+                    a.update_settings(cx, |s| s.library.favourites_on_youtube = on);
+                    a.liked.clear();
+                    a.load_favourites(cx);
+                }, cx),
             ),
             row(self, "Hide Explicit Content", "Leaves explicit songs out of lists and queues", switch("explicit", c.hide_explicit, self, |a, on, cx| a.update_settings(cx, |s| s.content.hide_explicit = on), cx)),
             row(self, "Listening History", "Keep a local history of what you play", switch("history", c.share_listening_history, self, |a, on, cx| a.update_settings(cx, |s| s.content.share_listening_history = on), cx)),

@@ -287,6 +287,21 @@ pub struct LocalTrack {
     pub source_id: Option<String>,
 }
 
+/// Puts On This Computer in the order picked above the list.
+pub fn sort_local(files: &mut [LocalTrack], order: state::LocalSort) {
+    use state::LocalSort::*;
+    let key = |s: &str| s.to_lowercase();
+    let album = |t: &LocalTrack| key(t.album.as_deref().unwrap_or(""));
+    let number = |t: &LocalTrack| (t.disc_no.unwrap_or(0), t.track_no.unwrap_or(0));
+    match order {
+        Artist => files.sort_by_cached_key(|t| (key(&t.artist), album(t), number(t), key(&t.title))),
+        Title => files.sort_by_cached_key(|t| (key(&t.title), key(&t.artist))),
+        Album => files.sort_by_cached_key(|t| (album(t), number(t), key(&t.title))),
+        Newest => files.sort_by_key(|t| std::cmp::Reverse(t.modified)),
+        Oldest => files.sort_by_key(|t| t.modified),
+    }
+}
+
 impl LocalTrack {
     pub fn to_track(&self) -> model::Track {
         model::Track {
@@ -723,6 +738,26 @@ mod tests {
             modified: 1,
             source_id: source.map(Into::into),
         }
+    }
+
+    #[test]
+    fn local_files_sort() {
+        let file = |path: &str, title: &str, artist: &str, track: u32, modified: i64| LocalTrack {
+            title: title.into(),
+            artist: artist.into(),
+            track_no: Some(track),
+            modified,
+            ..local(path, None)
+        };
+        let mut files = vec![file("/1", "b", "Zed", 1, 30), file("/2", "C", "abba", 2, 10), file("/3", "a", "abba", 1, 20)];
+        let order = |files: &mut Vec<LocalTrack>, by| {
+            sort_local(files, by);
+            files.iter().map(|f| f.path.as_str()).collect::<Vec<_>>().concat()
+        };
+        assert_eq!(order(&mut files, state::LocalSort::Artist), "/3/2/1");
+        assert_eq!(order(&mut files, state::LocalSort::Title), "/3/1/2");
+        assert_eq!(order(&mut files, state::LocalSort::Newest), "/1/3/2");
+        assert_eq!(order(&mut files, state::LocalSort::Oldest), "/2/3/1");
     }
 
     #[test]

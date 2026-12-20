@@ -488,11 +488,30 @@ pub struct LibrarySettings {
     /// Any YouTube song played anywhere (Home, search, albums, radio) plays
     /// from the user's own file of it, when there is one.
     pub local_everywhere: bool,
+    /// Favourites go to the account's Liked Music on YouTube Music; off, or
+    /// signed out, they go to the Favourites playlist on this computer.
+    pub favourites_on_youtube: bool,
+    /// The order of On This Computer.
+    pub local_sort: LocalSort,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum LocalSort {
+    /// By artist, then album, then track number.
+    #[default]
+    Artist,
+    Title,
+    /// By album, then track number.
+    Album,
+    /// Most recently changed file first.
+    Newest,
+    Oldest,
 }
 
 impl Default for LibrarySettings {
     fn default() -> Self {
-        Self { folders: Vec::new(), scan_on_start: false, spotify_local_first: true, local_everywhere: false }
+        Self { folders: Vec::new(), scan_on_start: false, spotify_local_first: true, local_everywhere: false, favourites_on_youtube: true, local_sort: LocalSort::Artist }
     }
 }
 

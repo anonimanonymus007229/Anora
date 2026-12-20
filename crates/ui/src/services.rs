@@ -104,6 +104,8 @@ impl Anora {
                         if changed {
                             this.pages.clear();
                             this.ensure_page(cx);
+                            this.liked.clear();
+                            this.load_favourites(cx);
                         }
                     }
                     Err(e) if this.accounts.retries < 3 => {
@@ -2009,7 +2011,7 @@ fn youtube_ids(tracks: &[Track]) -> Vec<String> {
     let mut seen = std::collections::HashSet::new();
     tracks
         .iter()
-        .filter(|t| t.unavailable.is_none() && !t.video_id.contains(':') && !t.video_id.is_empty())
+        .filter(|t| t.playable() && !t.video_id.contains(':') && !t.video_id.is_empty())
         .filter(|t| seen.insert(t.video_id.clone()))
         .map(|t| t.video_id.clone())
         .collect()

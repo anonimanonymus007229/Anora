@@ -25,6 +25,44 @@ use crate::http;
 pub const MUSIC_ORIGIN: &str = "https://music.youtube.com";
 const WEB_REMIX_VERSION: &str = "1.20250219.01.00";
 
+/// The `hl` values YouTube accepts; anything else gets every request refused
+/// with HTTP 400 "Request contains an invalid argument". Probed 2026-12-20.
+pub const LANGUAGES: &[&str] = &[
+    "af", "am", "ar", "as", "az", "be", "bg", "bn", "bs", "ca", "cs", "da", "de", "el", "en", "en-GB",
+    "en-IN", "en-US", "es", "es-419", "es-US", "et", "eu", "fa", "fi", "fil", "fr", "fr-CA", "gl", "gu",
+    "he", "hi", "hr", "hu", "hy", "id", "in", "is", "it", "iw", "ja", "ka", "kk", "km", "kn", "ko", "ky",
+    "lo", "lt", "lv", "mk", "ml", "mn", "mo", "mr", "ms", "my", "nb", "ne", "nl", "no", "or", "pa", "pl",
+    "pt", "pt-BR", "pt-PT", "ro", "ru", "sh", "si", "sk", "sl", "sq", "sr", "sr-Latn", "sv", "sw", "ta",
+    "te", "th", "tl", "tr", "uk", "ur", "uz", "vi", "zh", "zh-CN", "zh-HK", "zh-TW", "zu",
+];
+
+/// The `gl` values YouTube accepts (probed with the languages).
+pub const REGIONS: &[&str] = &[
+    "AE", "AM", "AR", "AT", "AU", "AZ", "BA", "BD", "BE", "BG", "BH", "BO", "BR", "BY", "CA", "CH", "CL",
+    "CO", "CR", "CY", "CZ", "DE", "DK", "DO", "DZ", "EC", "EE", "EG", "ES", "FI", "FR", "GB", "GE", "GH",
+    "GR", "GT", "HK", "HN", "HR", "HU", "ID", "IE", "IL", "IN", "IQ", "IS", "IT", "JM", "JO", "JP", "KE",
+    "KH", "KR", "KW", "KZ", "LA", "LB", "LI", "LK", "LT", "LU", "LV", "LY", "MA", "MD", "ME", "MK", "MT",
+    "MX", "MY", "NG", "NI", "NL", "NO", "NP", "NZ", "OM", "PA", "PE", "PG", "PH", "PK", "PL", "PR", "PT",
+    "PY", "QA", "RO", "RS", "RU", "SA", "SE", "SG", "SI", "SK", "SN", "SV", "TH", "TN", "TR", "TW", "TZ",
+    "UA", "UG", "US", "UY", "VE", "VN", "YE", "ZA", "ZW",
+];
+
+/// True for a YouTube video id (11 letters, digits, `-` or `_`), as opposed
+/// to `local:…`, `spotify:…` and extension ids, which YouTube refuses.
+pub fn is_video_id(id: &str) -> bool {
+    id.len() == 11 && id.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
+}
+
+/// `input` as YouTube spells it ("en-gb" → "en-GB"), if it's a language it accepts.
+pub fn language_code(input: &str) -> Option<&'static str> {
+    LANGUAGES.iter().copied().find(|l| l.eq_ignore_ascii_case(input.trim()))
+}
+
+/// `input` as YouTube spells it ("us" → "US"), if it's a region it accepts.
+pub fn region_code(input: &str) -> Option<&'static str> {
+    REGIONS.iter().copied().find(|r| r.eq_ignore_ascii_case(input.trim()))
+}
+
 /// The account a signed-in request speaks for.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Credentials {
@@ -94,18 +132,22 @@ impl Default for YouTube {
 
 impl YouTube {
     pub fn new(hl: &str, gl: &str) -> Self {
-        Self {
-            hl: RwLock::new(hl.into()),
-            gl: RwLock::new(gl.into()),
+        let yt = Self {
+            hl: RwLock::new(String::new()),
+            gl: RwLock::new(String::new()),
             visitor_data: RwLock::new(None),
             player_visitor: RwLock::new(None),
             credentials: RwLock::new(None),
-        }
+        };
+        yt.set_locale(hl, gl);
+        yt
     }
 
+    /// A language or region YouTube doesn't know (a typo in settings) falls
+    /// back to English / US rather than failing every request.
     pub fn set_locale(&self, hl: &str, gl: &str) {
-        *self.hl.write() = hl.into();
-        *self.gl.write() = gl.into();
+        *self.hl.write() = language_code(hl).unwrap_or("en").into();
+        *self.gl.write() = region_code(gl).unwrap_or("US").into();
     }
 
     pub fn set_credentials(&self, credentials: Option<Credentials>) {
@@ -240,7 +282,8 @@ impl YouTube {
         let mut token = parse::home_continuation(&first);
         for _ in 0..2 {
             let Some(t) = token.take() else { break };
-            let more = self.call("browse", json!({ "continuation": t }))?;
+            // The extra shelves are a bonus: a refused page keeps what is loaded.
+            let Ok(more) = self.call("browse", json!({ "continuation": t })) else { break };
             page.shelves.extend(parse::home(&more).shelves);
             token = parse::home_continuation(&more);
         }
@@ -536,6 +579,20 @@ mod tests {
         let found = YouTube::new("en", "US").youtube_search("kai angel stupid").unwrap();
         assert!(found.len() >= 5, "{} results", found.len());
         assert!(found.iter().all(|i| !i.id.is_empty() && i.duration_sec.is_some()));
+    }
+
+    #[test]
+    fn video_ids() {
+        assert!(is_video_id("dQw4w9WgXcQ") && is_video_id("a-b_c123456"));
+        assert!(!is_video_id("local:C:/a.flac") && !is_video_id("spotify:1") && !is_video_id("plugin:x:1"));
+    }
+
+    #[test]
+    fn unknown_locales_fall_back() {
+        let yt = YouTube::new("english", "india");
+        assert_eq!((yt.hl.read().as_str(), yt.gl.read().as_str()), ("en", "US"));
+        yt.set_locale("PT-br", "in");
+        assert_eq!((yt.hl.read().as_str(), yt.gl.read().as_str()), ("pt-BR", "IN"));
     }
 
     #[test]

@@ -596,6 +596,7 @@ impl Anora {
             app.toast(format!("Your {year} Wrapped is ready: open it from the sidebar"));
         }
         app.start_bridge();
+        app.load_favourites(cx);
         app.connect_accounts(cx);
         app.load_plugins(cx);
         // `ANORA_DEV_ROUTE=spotify:<playlist id>` opens that Spotify playlist.
@@ -776,7 +777,9 @@ impl Anora {
     }
 
     pub fn toast_error(&mut self, text: impl Into<String>) {
-        self.toasts.push((true, text.into()));
+        let text = text.into();
+        log::warn!("{text}");
+        self.toasts.push((true, text));
     }
 
     pub fn flush_toasts(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -1309,15 +1312,18 @@ impl Anora {
             Route::Playlist { id } => self.bg(cx, move || yt.playlist(&id).map(Page::Playlist), finish),
             Route::Browse { id, params } => self.bg(cx, move || yt.browse_page(&id, params.as_deref()).map(Page::Browse), finish),
             Route::Library { section } => match section {
-                LibrarySection::Local => self.bg(
-                    cx,
-                    move || {
-                        let mut tracks: Vec<Track> = db.local_tracks()?.iter().filter(|t| t.source_id.is_none()).map(|t| t.to_track()).collect();
-                        tracks.sort_by(|a, b| a.artist_line().to_lowercase().cmp(&b.artist_line().to_lowercase()).then(a.index.cmp(&b.index)));
-                        Ok(Page::Tracks { title: "Local Files".into(), tracks })
-                    },
-                    finish,
-                ),
+                LibrarySection::Local => {
+                    let order = self.settings.library.local_sort;
+                    self.bg(
+                        cx,
+                        move || {
+                            let mut files: Vec<_> = db.local_tracks()?.into_iter().filter(|t| t.source_id.is_none()).collect();
+                            storage::sort_local(&mut files, order);
+                            Ok(Page::Tracks { title: "Local Files".into(), tracks: files.iter().map(|t| t.to_track()).collect() })
+                        },
+                        finish,
+                    )
+                }
                 LibrarySection::Downloads => self.bg(
                     cx,
                     move || Ok(Page::Tracks { title: "Downloads".into(), tracks: db.downloads()?.iter().map(|t| t.to_track()).collect() }),
@@ -1613,25 +1619,100 @@ impl Anora {
         });
     }
 
+    /// Favourites the song playing (the star in the player bar and full screen).
     pub fn toggle_like(&mut self, video_id: String, cx: &mut Context<Self>) {
+        let Some(track) = self.player.queue.iter().find(|e| e.track.video_id == video_id).map(|e| e.track.clone()) else { return };
+        self.toggle_favourite(track, cx);
+    }
+
+    /// Favourites `track`, or undoes it. YouTube songs go to the account's
+    /// Liked Music when that's on and someone is signed in; everything else
+    /// (files, extensions, or that setting off) goes to the Favourites
+    /// playlist kept on this computer.
+    pub fn toggle_favourite(&mut self, track: Track, cx: &mut Context<Self>) {
+        let video_id = track.video_id.clone();
         let liked = !self.liked.contains(&video_id);
         if liked {
-            if let Some(e) = self.player.queue.iter().find(|e| e.track.video_id == video_id) {
-                self.notify_extensions("track_liked", &e.track.clone());
-            }
+            self.notify_extensions("track_liked", &track);
             self.liked.insert(video_id.clone());
         } else {
             self.liked.remove(&video_id);
+            // A song favourited here before the setting changed leaves here too.
+            if let Some(id) = self.db.session_get::<i64>("favourites_playlist") {
+                let _ = self.db.remove_from_anora_playlist(id, &video_id);
+                self.refresh_favourites_playlist();
+            }
         }
-        if !self.yt.signed_in() {
-            self.toast("Favourites sync once you sign in to YouTube Music.");
+        cx.notify();
+        if self.favourites_on_youtube(&video_id) {
+            let yt = self.yt.clone();
+            let id = video_id.clone();
+            return self.bg(cx, move || yt.set_liked(&id, liked), move |this, res, cx| {
+                if let Err(e) = res {
+                    // Put the star back the way YouTube still has it.
+                    if liked {
+                        this.liked.remove(&video_id);
+                    } else {
+                        this.liked.insert(video_id);
+                    }
+                    this.toast_error(format!("Couldn't update Liked Music on YouTube Music: {e:#}"));
+                    cx.notify();
+                }
+            });
+        }
+        if !liked {
+            return;
+        }
+        match self.favourites_playlist().and_then(|id| self.db.add_to_anora_playlist(id, &track)) {
+            Ok(_) => self.refresh_favourites_playlist(),
+            Err(e) => {
+                self.liked.remove(&video_id);
+                self.toast_error(format!("Couldn't add to Favourites: {e:#}"));
+            }
+        }
+    }
+
+    /// True when favouriting `video_id` means liking it on YouTube Music.
+    fn favourites_on_youtube(&self, video_id: &str) -> bool {
+        self.settings.library.favourites_on_youtube && self.yt.signed_in() && providers::youtube::is_video_id(video_id)
+    }
+
+    /// The Anora playlist that holds favourites kept on this computer, made
+    /// the first time it's needed (and again if it was deleted).
+    fn favourites_playlist(&mut self) -> anyhow::Result<i64> {
+        let saved: Option<i64> = self.db.session_get("favourites_playlist");
+        if let Some(id) = saved.filter(|id| self.db.anora_playlist(*id).ok().flatten().is_some()) {
+            return Ok(id);
+        }
+        let id = self.db.create_anora_playlist("Favourites")?;
+        self.db.session_put("favourites_playlist", &id)?;
+        Ok(id)
+    }
+
+    /// The sidebar's count and an open Favourites page follow the change.
+    fn refresh_favourites_playlist(&mut self) {
+        self.anora_playlists = self.db.anora_playlists().unwrap_or_default();
+        self.pages.retain(|_, page| !matches!(page, Page::AnoraPlaylist { .. }));
+    }
+
+    /// Fills the stars: the Favourites playlist's songs, plus, signed in with
+    /// favourites going to YouTube Music, the account's Liked Music.
+    pub fn load_favourites(&mut self, cx: &mut Context<Self>) {
+        let saved: Option<i64> = self.db.session_get("favourites_playlist");
+        if let Some((_, tracks)) = saved.and_then(|id| self.db.anora_playlist(id).ok().flatten()) {
+            self.liked.extend(tracks.into_iter().map(|t| t.video_id));
+        }
+        cx.notify();
+        if !(self.settings.library.favourites_on_youtube && self.yt.signed_in()) {
             return;
         }
         let yt = self.yt.clone();
-        self.bg(cx, move || yt.set_liked(&video_id, liked), |this, res, _| {
-            if let Err(e) = res {
-                this.toast_error(format!("Couldn't update favourites: {e:#}"));
+        self.bg(cx, move || yt.playlist("LM"), |this, res, cx| match res {
+            Ok(page) => {
+                this.liked.extend(page.tracks.into_iter().map(|t| t.video_id));
+                cx.notify();
             }
+            Err(e) => log::warn!("Liked Music: {e:#}"),
         });
     }
 

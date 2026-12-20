@@ -320,7 +320,7 @@ pub fn track_row(v: &Value, album_art: Option<&str>, album: Option<&AlbumRef>) -
         thumbnail: it.thumbnail.or_else(|| album_art.map(String::from)),
         index: text(at(r, "/index")).trim().parse().ok(),
         plays,
-        unavailable: unavailable.then_some(Unavailable::Missing),
+        unavailable: unavailable.then_some(Unavailable::Greyed),
         local_path: None,
     })
 }

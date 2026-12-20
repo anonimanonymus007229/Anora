@@ -31,7 +31,7 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y libxkbcommon-dev libxkbcommon-x11-dev libwayland-dev libx11-xcb-dev libxcb1-dev \
-            libfontconfig-dev libfreetype-dev libasound2-dev libdbus-1-dev libssl-dev libvulkan-dev libzstd-dev pkg-config
+            libfontconfig-dev libfreetype-dev libasound2-dev libdbus-1-dev libssl-dev libvulkan-dev libzstd-dev pkg-config zsync
       - run: cargo build --release -p anora
       - name: Package
         run: |
@@ -52,20 +52,26 @@ jobs:
 
           # AppImage: one file that runs on its own (bundle shared libraries with linuxdeploy).
           a=Anora.AppDir
+          # AppImage managers (AppImageUpdate, AppManager…) read these to find updates.
+          cp packaging/linux/anora.desktop anora.desktop
+          printf '%s\n' "X-AppImage-Name=Anora" "X-AppImage-Version=$v" "X-AppImage-Arch=x86_64" \
+            "X-AppImage-Homepage=https://github.com/skidium/Anora" "X-AppImage-UpdateURL=https://github.com/skidium/Anora" >> anora.desktop
           curl -fsSLo linuxdeploy https://github.com/linuxdeploy/linuxdeploy/releases/download/continuous/linuxdeploy-x86_64.AppImage
           chmod +x linuxdeploy
+          # The update information makes the plugin write Anora-<v>-x86_64.AppImage.zsync too.
+          UPDATE_INFORMATION="gh-releases-zsync|skidium|Anora|latest|Anora-*-x86_64.AppImage.zsync" \
           VERSION=$v OUTPUT=Anora-$v-x86_64.AppImage LDAI_OUTPUT=Anora-$v-x86_64.AppImage \
             APPIMAGE_EXTRACT_AND_RUN=1 ./linuxdeploy \
             --appdir $a \
             --executable target/release/anora \
-            --desktop-file packaging/linux/anora.desktop \
+            --desktop-file anora.desktop \
             --icon-file crates/ui/assets/anora.png \
             --output appimage
-          test -f Anora-$v-x86_64.AppImage
+          test -f Anora-$v-x86_64.AppImage && test -f Anora-$v-x86_64.AppImage.zsync
 
-          echo "ASSETS=anora_${v}_amd64.deb Anora-$v-x86_64.AppImage" >> $GITHUB_ENV
+          echo "ASSETS=anora_${v}_amd64.deb Anora-$v-x86_64.AppImage Anora-$v-x86_64.AppImage.zsync" >> $GITHUB_ENV
       - uses: actions/upload-artifact@v4
-        with: { name: linux, path: "*.deb\n*.AppImage" }
+        with: { name: linux, path: "*.deb\n*.AppImage\n*.zsync" }
       - if: env.TAG != ''
         run: gh release upload "$TAG" $ASSETS --clobber
         env: { GH_TOKEN: "${{ github.token }}" }

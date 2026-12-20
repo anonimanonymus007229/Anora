@@ -244,12 +244,18 @@ pub fn track_menu(menu: PopupMenu, track: &Track, app: WeakEntity<Anora>, cx: &A
             .item(item("Add to Queue", "list-end", track, |a, t, cx| a.add_to_queue(t, cx)));
     }
     if is_yt {
-        m = m.item(item("Start Station", "radio", track, |a, t, cx| a.start_radio(t, cx))).separator().item(item(
+        m = m.item(item("Start Station", "radio", track, |a, t, cx| a.start_radio(t, cx)));
+    }
+    // Unmatched Spotify rows aren't a song Anora can keep yet.
+    if !is_plugin_unplayed && !track.video_id.starts_with("spotify:") {
+        m = m.separator().item(item(
             if liked { "Undo Favourite" } else { "Favourite" },
             if liked { "heart-off" } else { "heart" },
             track,
-            |a, t, cx| a.toggle_like(t.video_id, cx),
+            |a, t, cx| a.toggle_favourite(t, cx),
         ));
+    }
+    if is_yt {
         m = m.item(if downloaded {
             item("Remove Download", "trash", track, |a, t, cx| a.remove_download(&t, cx))
         } else {
@@ -344,7 +350,7 @@ pub fn track_row(app: &mut Anora, ctx: &RowContext, i: usize, cx: &mut Context<A
     let t = ctx.tracks[i].clone();
     let playing_id = app.player.current().map(|e| e.track.video_id.clone());
     let is_current = playing_id.as_deref() == Some(t.video_id.as_str());
-    let unavailable = t.unavailable.is_some() && t.local_path.is_none();
+    let unavailable = !t.playable() && t.local_path.is_none();
     let weak = cx.weak_entity();
     let menu_track = t.clone();
     let art = if ctx.show_art { Some(artwork(app, t.thumbnail.as_deref(), 40.0, size::R_ART_SMALL, false, cx)) } else { None };
