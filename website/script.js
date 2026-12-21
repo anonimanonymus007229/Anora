@@ -591,7 +591,7 @@
     ['lucide-download', 'Downloads', 'Saved with tags and artwork embedded, for when you’re offline.'],
     ['t-up-next', 'Up Next, by hand', 'Drag a song from anywhere into the queue, at any spot.'],
     ['nav-search', 'One search', 'Songs, albums, artists and playlists in one place.'],
-    ['lucide-history', 'Scrobbling', 'Last.fm and ListenBrainz. A pause doesn’t cost you the scrobble.'],
+    ['lucide-history', 'Scrobbling', 'Last.fm and ListenBrainz. A pause doesn’t cost you the scrobble, and you can fix a song’s title, artist or album first.'],
     ['brand-si-discord', 'Discord status', 'Through your local Discord app. It never asks for your Discord token.'],
     ['lucide-maximize', 'Full screen', 'F11 for the full-screen player, Esc to put it away.'],
     ['lucide-settings', 'Starts with Windows', 'Optional. It can wait quietly in the notification area.'],

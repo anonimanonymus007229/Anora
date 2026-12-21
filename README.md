@@ -79,7 +79,7 @@ Anora started as a native port of the [BitChord](https://bitchord.in) web app an
     <td width="50%" valign="top">
 
 #### Sound
-- **Native audio engine**: gapless playback, crossfade and **Automix** beat-matched blends.
+- **Native audio engine**: gapless playback, crossfade and **Automix** beat-matched blends. Songs start and seek almost instantly.
 - **Equalizer, speed and skip silence.**
 - **Sleep timer** that fades out.
 
@@ -91,6 +91,7 @@ Anora started as a native port of the [BitChord](https://bitchord.in) web app an
 #### The app
 - **Full-screen player** with an animated backdrop drawn from the artwork.
 - **Last.fm and ListenBrainz scrobbling**: pauses count, skips after the threshold still count.
+- **Edit a song's info**: fix the title, artist or album of what's playing (player's … menu → Edit Song Info). Anora shows and scrobbles your version every time it plays; Settings › Edited Songs lists them to change or revert.
 - **Discord presence** through the local Discord app. Anora never asks for your Discord token.
 - **Updates itself** on Windows when it starts, and tells you while it's open; turn it off in Settings › Desktop to choose when.
 - **Sign in from your browser**: the Anora extension hands over your YouTube Music and Spotify sessions, so there's no password to type into the app.
@@ -110,7 +111,7 @@ Anora started as a native port of the [BitChord](https://bitchord.in) web app an
 
 **Windows**
 
-Get `Anora-Setup-1.7.3.exe` from the [latest release](https://github.com/skidium/Anora/releases/latest) and run it. It installs for your user only, so it doesn't ask for admin rights. It adds Anora to the Start menu, and you remove it from **Settings → Apps** like anything else.
+Get `Anora-Setup-1.7.4.exe` from the [latest release](https://github.com/skidium/Anora/releases/latest) and run it. It installs for your user only, so it doesn't ask for admin rights. It adds Anora to the Start menu, and you remove it from **Settings → Apps** like anything else.
 
 If you used BitChord's desktop build before, Anora moves its settings, library and sign-ins over the first time it starts.
 
@@ -170,7 +171,7 @@ cargo build --release -p anora
 iscc installer\anora.iss
 ```
 
-You get `target\installer\Anora-Setup-1.7.3.exe`.
+You get `target\installer\Anora-Setup-1.7.4.exe`.
 
 ---
 
