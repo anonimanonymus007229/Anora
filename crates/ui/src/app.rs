@@ -77,6 +77,33 @@ impl Scope {
     }
 }
 
+/// Sort order for the "Add to YouTube Music Playlist" dialog.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum PlaylistSort {
+    /// Same order as the YouTube Music playlists shown in the left sidebar.
+    #[default]
+    Sidebar,
+    /// Alphabetical (A–Z, case-insensitive).
+    Alphabetical,
+}
+
+impl PlaylistSort {
+    pub fn toggled(self) -> Self {
+        match self {
+            Self::Sidebar => Self::Alphabetical,
+            Self::Alphabetical => Self::Sidebar,
+        }
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Sidebar => "Library",
+            Self::Alphabetical => "A–Z",
+        }
+    }
+}
+
 /// What a route shows once loaded.
 pub enum Page {
     Loading,
@@ -271,6 +298,7 @@ pub struct Anora {
     pub update_dismissed: Option<String>,
     pub last_presence_publish: u64,
     pub dialog: Option<crate::views::dialogs::DialogRequest>,
+    pub playlist_sort: PlaylistSort,
     /// The sidebar's Anora playlists, read again whenever one changes.
     pub anora_playlists: Vec<storage::AnoraPlaylist>,
     /// The last year whose Wrapped was opened (the sidebar marks a newer one).
@@ -419,6 +447,7 @@ impl Anora {
             ("anora_playlist_name", "Playlist name"),
             ("youtube_search", "Search all of YouTube"),
             ("list_search", "Search songs"),
+            ("playlist_search", "Search playlists"),
             ("settings_search", "Search settings"),
         ] {
             let input = cx.new(|cx| InputState::new(window, cx).placeholder(placeholder));
@@ -437,7 +466,7 @@ impl Anora {
                     }
                 }));
             }
-            if key == "list_search" || key == "settings_search" {
+            if key == "list_search" || key == "settings_search" || key == "playlist_search" {
                 // The list filters as you type.
                 let list = key == "list_search";
                 subs.push(cx.subscribe_in(&input, window, move |this: &mut Anora, input, ev: &InputEvent, window, cx| {
@@ -465,6 +494,7 @@ impl Anora {
         let modules: Vec<ModuleEntry> = storage::Secrets.get_json("modules").unwrap_or_default();
 
         let anora_playlists = db.anora_playlists().unwrap_or_default();
+        let playlist_sort: PlaylistSort = db.session_get("playlist_sort").unwrap_or_default();
         let wrapped_seen: Option<i32> = db.session_get("wrapped_seen");
         let wrapped_story_done: Vec<String> = db.session_get("wrapped_story_done").unwrap_or_default();
         let wrapped_hidden: Option<i32> = db.session_get("wrapped_hidden");
@@ -554,6 +584,7 @@ impl Anora {
             quitting: false,
             last_presence_publish: 0,
             dialog: None,
+            playlist_sort,
             anora_playlists,
             wrapped_seen,
             wrapped_story: None,
@@ -1208,6 +1239,12 @@ impl Anora {
         if !self.pages.contains_key(&key) {
             self.load_route(route, cx);
         }
+        self.cached_sidebar_playlists()
+    }
+
+    /// Already-loaded sidebar playlists in their displayed order (read-only).
+    pub fn cached_sidebar_playlists(&self) -> Vec<(String, String)> {
+        let key = page_key(&Route::Library { section: LibrarySection::Playlists }, &self.scope);
         match self.pages.get(&key) {
             Some(Page::Browse(b)) => b
                 .shelves
@@ -1219,6 +1256,12 @@ impl Anora {
                 .collect(),
             _ => Vec::new(),
         }
+    }
+
+    pub fn toggle_playlist_sort(&mut self, cx: &mut Context<Self>) {
+        self.playlist_sort = self.playlist_sort.toggled();
+        let _ = self.db.session_put("playlist_sort", &self.playlist_sort);
+        cx.notify();
     }
 
     /// The Spotify playlists for the sidebar, loading them once.

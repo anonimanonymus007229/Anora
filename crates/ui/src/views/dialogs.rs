@@ -10,8 +10,54 @@ use gpui_kit::*;
 use model::{Track, format_duration};
 
 use super::widgets::*;
-use crate::app::{Anora, now_ms};
+use crate::app::{Anora, PlaylistSort, now_ms};
 use crate::theme::{TypeExt as _, ty};
+
+/// Orders and filters editable YouTube Music playlists for the picker dialog.
+/// `PlaylistSort::Sidebar` matches the left sidebar's playlist order (matching
+/// IDs with or without the `VL` prefix); unknown playlists stay at the end in
+/// their original API order.
+fn filter_and_sort_playlists<'a>(
+    lists: &'a [(String, String)],
+    sidebar_ids: &[String],
+    query: &str,
+    sort: PlaylistSort,
+) -> Vec<&'a (String, String)> {
+    let q = providers::youtube::fold_title(query);
+    let words: Vec<&str> = q.split_whitespace().collect();
+    let mut matched: Vec<(usize, &'a (String, String))> = lists
+        .iter()
+        .enumerate()
+        .filter(|(_, (_, title))| {
+            if words.is_empty() {
+                return true;
+            }
+            let hay = providers::youtube::fold_title(title);
+            words.iter().all(|w| hay.contains(w))
+        })
+        .collect();
+    match sort {
+        PlaylistSort::Sidebar => {
+            let rank: std::collections::HashMap<&str, usize> = sidebar_ids
+                .iter()
+                .enumerate()
+                .map(|(i, id)| (id.trim_start_matches("VL"), i))
+                .collect();
+            matched.sort_by_key(|(orig, (id, _))| {
+                (rank.get(id.trim_start_matches("VL")).copied().unwrap_or(usize::MAX), *orig)
+            });
+        }
+        PlaylistSort::Alphabetical => {
+            matched.sort_by(|(_, (id_a, a)), (_, (id_b, b))| {
+                a.to_lowercase()
+                    .cmp(&b.to_lowercase())
+                    .then_with(|| a.cmp(b))
+                    .then_with(|| id_a.cmp(id_b))
+            });
+        }
+    }
+    matched.into_iter().map(|(_, entry)| entry).collect()
+}
 
 #[derive(Clone)]
 pub enum DialogRequest {
@@ -54,6 +100,8 @@ impl Anora {
     }
 
     pub fn open_add_to_playlist(&mut self, mut track: Track, cx: &mut Context<Self>) {
+        // Ensure the library playlists page is loaded so sidebar sorting matches it.
+        let _ = self.sidebar_playlists(cx);
         let yt = self.yt.clone();
         let t = track.clone();
         let find = move || -> anyhow::Result<(String, Vec<(String, String)>)> {
@@ -127,29 +175,104 @@ impl Anora {
                 });
             }
             DialogRequest::AddToPlaylist(t, lists) => {
+                if let Some(input) = self.fields.get("playlist_search").cloned() {
+                    input.update(cx, |s, cx| {
+                        s.set_value(String::new(), window, cx);
+                        s.focus(window, cx);
+                    });
+                }
                 window.open_dialog(cx, move |dialog, _, cx| {
                     let Some(app) = weak.upgrade() else { return dialog };
-                    let p = app.read(cx).palette;
-                    let rows = lists.iter().enumerate().map(|(i, (id, title))| {
-                        let (id, title, vid, w) = (id.clone(), title.clone(), t.video_id.clone(), weak.clone());
+                    let a = app.read(cx);
+                    let p = a.palette;
+                    let sort = a.playlist_sort;
+                    let input = a.fields.get("playlist_search").cloned();
+                    let query = a.field_value("playlist_search", cx);
+                    let sidebar_ids: Vec<String> = a.cached_sidebar_playlists().into_iter().map(|(id, _)| id).collect();
+                    let shown = filter_and_sort_playlists(&lists, &sidebar_ids, &query, sort);
+                    let w_sort = weak.clone();
+                    let toolbar = div()
+                        .flex()
+                        .items_center()
+                        .gap(px(8.0))
+                        .pb(px(10.0))
+                        .when_some(input, |d, i| {
+                            d.child(
+                                div().flex_1().min_w_0().child(
+                                    Input::new(&i)
+                                        .prefix(svg_icon("search", 13.0, p.secondary))
+                                        .cleanable(true)
+                                        .h(px(30.0))
+                                        .rounded(px(8.0))
+                                        .ty(ty::BODY),
+                                ),
+                            )
+                        })
+                        .child(
+                            div()
+                                .id("pl-sort-toggle")
+                                .flex()
+                                .flex_none()
+                                .items_center()
+                                .gap(px(5.0))
+                                .h(px(30.0))
+                                .px(px(10.0))
+                                .rounded(px(8.0))
+                                .border_1()
+                                .border_color(p.divider)
+                                .bg(p.quinary)
+                                .ty(ty::CALLOUT_EMPHASIZED)
+                                .text_color(p.primary)
+                                .cursor_pointer()
+                                .hover(move |d| d.bg(p.hover))
+                                .child(svg_icon("chevrons-up-down", 13.0, p.secondary))
+                                .child(sort.label())
+                                .on_click(move |_, _, cx| {
+                                    let _ = w_sort.update(cx, |this, cx| this.toggle_playlist_sort(cx));
+                                }),
+                        );
+                    let body = if shown.is_empty() {
                         div()
-                            .id(("pl", i))
+                            .py(px(20.0))
+                            .text_center()
+                            .ty(ty::BODY)
+                            .text_color(p.secondary)
+                            .child("No playlists match your search.")
+                            .into_any_element()
+                    } else {
+                        let rows = shown.into_iter().enumerate().map(|(i, (id, title))| {
+                            let (id, title, vid, w) = (id.clone(), title.clone(), t.video_id.clone(), weak.clone());
+                            div()
+                                .id(("pl", i))
+                                .flex()
+                                .flex_none()
+                                .items_center()
+                                .gap(px(10.0))
+                                .h(px(36.0))
+                                .px(px(8.0))
+                                .rounded(px(6.0))
+                                .cursor_pointer()
+                                .hover(move |d| d.bg(p.hover))
+                                .child(svg_icon("list-music", 15.0, p.key))
+                                .child(div().min_w_0().flex_1().truncate().child(title.clone()))
+                                .on_click(move |_, window, cx| {
+                                    let _ = w.update(cx, |this, cx| this.add_to_playlist(id.clone(), title.clone(), vid.clone(), cx));
+                                    window.close_dialog(cx);
+                                })
+                        });
+                        div()
+                            .id("pl-dialog-list")
                             .flex()
-                            .items_center()
-                            .gap(px(10.0))
-                            .h(px(36.0))
-                            .px(px(8.0))
-                            .rounded(px(6.0))
-                            .cursor_pointer()
-                            .hover(move |d| d.bg(p.hover))
-                            .child(svg_icon("list-music", 15.0, p.key))
-                            .child(title.clone())
-                            .on_click(move |_, window, cx| {
-                                let _ = w.update(cx, |this, cx| this.add_to_playlist(id.clone(), title.clone(), vid.clone(), cx));
-                                window.close_dialog(cx);
-                            })
-                    });
-                    dialog.title(format!("Add “{}” to a Playlist", t.title)).w(px(420.0)).child(div().flex().flex_col().children(rows))
+                            .flex_col()
+                            .max_h(px(360.0))
+                            .overflow_y_scroll()
+                            .children(rows)
+                            .into_any_element()
+                    };
+                    dialog
+                        .title(format!("Add “{}” to a Playlist", t.title))
+                        .w(px(420.0))
+                        .child(div().flex().flex_col().child(toolbar).child(body))
                 });
             }
             DialogRequest::AddToAnoraPlaylist(t) => {
@@ -664,5 +787,41 @@ impl Anora {
                 });
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{PlaylistSort, filter_and_sort_playlists};
+
+    fn list(pairs: &[(&str, &str)]) -> Vec<(String, String)> {
+        pairs.iter().map(|(id, name)| ((*id).to_string(), (*name).to_string())).collect()
+    }
+
+    #[test]
+    fn sorts_by_sidebar_order_stripping_vl_prefix() {
+        let lists = list(&[("PL1", "Zeta"), ("PL2", "Alpha"), ("PL3", "Extra")]);
+        let sidebar = vec!["VLPL2".to_string(), "VLPL1".to_string()];
+        let out: Vec<&str> = filter_and_sort_playlists(&lists, &sidebar, "", PlaylistSort::Sidebar)
+            .into_iter()
+            .map(|(id, _)| id.as_str())
+            .collect();
+        assert_eq!(out, vec!["PL2", "PL1", "PL3"]);
+    }
+
+    #[test]
+    fn sorts_alphabetically_and_filters_folded_words() {
+        let lists = list(&[("1", "chill Vibes"), ("2", "Workout"), ("3", "Alpha chill")]);
+        let alpha: Vec<&str> = filter_and_sort_playlists(&lists, &[], "", PlaylistSort::Alphabetical)
+            .into_iter()
+            .map(|(id, _)| id.as_str())
+            .collect();
+        assert_eq!(alpha, vec!["3", "1", "2"]);
+
+        let filtered: Vec<&str> = filter_and_sort_playlists(&lists, &[], "CHILL  vibes", PlaylistSort::Alphabetical)
+            .into_iter()
+            .map(|(id, _)| id.as_str())
+            .collect();
+        assert_eq!(filtered, vec!["1"]);
     }
 }
