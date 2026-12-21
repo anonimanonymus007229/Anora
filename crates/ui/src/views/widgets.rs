@@ -399,7 +399,9 @@ pub fn artist_links(
             line = line.child(div().flex_none().child(sep));
         }
         let route = a.id.clone().map(|id| Route::Artist { id });
-        line = line.child(inline_nav_link(SharedString::from(format!("{prefix}-artist-{i}")), a.name.clone(), route, false, cx));
+        // The last name gives way with an ellipsis when the line is too long.
+        let last = i + 1 == artists.len();
+        line = line.child(inline_nav_link(SharedString::from(format!("{prefix}-artist-{i}")), a.name.clone(), route, last, cx));
     }
     line.into_any_element()
 }
@@ -714,10 +716,15 @@ pub fn card(app: &mut Anora, item: &MusicItem, id: (&'static str, usize), width:
         Some(div().truncate().ty(ty::BODY).text_color(p.secondary).child(item.subtitle.clone()).into_any_element())
     } else {
         let segs = subtitle_segments(&item.subtitle, &item.artists, item.album.as_ref());
+        let count = segs.len();
         let mut line = div().flex().min_w_0().overflow_hidden().whitespace_nowrap().ty(ty::BODY).text_color(p.secondary);
         for (si, (text, route)) in segs.into_iter().enumerate() {
+            // The last piece gives way with an ellipsis when the line is too long.
+            let last = si + 1 == count;
             line = line.child(if let Some(r) = route {
-                inline_nav_link(SharedString::from(format!("{}-{}-sub-{si}", id.0, id.1)), text, Some(r), false, cx).into_any_element()
+                inline_nav_link(SharedString::from(format!("{}-{}-sub-{si}", id.0, id.1)), text, Some(r), last, cx).into_any_element()
+            } else if last {
+                div().min_w_0().truncate().child(text).into_any_element()
             } else {
                 div().flex_none().child(text).into_any_element()
             });
