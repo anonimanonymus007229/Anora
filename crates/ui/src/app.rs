@@ -418,6 +418,9 @@ impl Anora {
             ("region", "Region, e.g. US"),
             ("sleep_custom", "Minutes (5–240)"),
             ("anora_playlist_name", "Playlist name"),
+            ("edit_title", "Title"),
+            ("edit_artist", "Artist"),
+            ("edit_album", "Album (blank for none)"),
             ("youtube_search", "Search all of YouTube"),
             ("list_search", "Search songs"),
             ("settings_search", "Search settings"),
@@ -1795,7 +1798,7 @@ impl Focusable for Anora {
     }
 }
 
-pub fn settings_sections() -> [SettingsSection; 13] {
+pub fn settings_sections() -> [SettingsSection; 14] {
     SettingsSection::ALL
 }
 

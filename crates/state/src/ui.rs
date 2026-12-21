@@ -77,10 +77,11 @@ pub enum SettingsSection {
     Library,
     ListenTogether,
     Wrapped,
+    EditedSongs,
 }
 
 impl SettingsSection {
-    pub const ALL: [SettingsSection; 13] = [
+    pub const ALL: [SettingsSection; 14] = [
         Self::Account,
         Self::Playback,
         Self::Equalizer,
@@ -91,6 +92,7 @@ impl SettingsSection {
         Self::Extensions,
         Self::Scrobbling,
         Self::Wrapped,
+        Self::EditedSongs,
         Self::Discord,
         Self::ListenTogether,
         Self::Desktop,
@@ -111,6 +113,7 @@ impl SettingsSection {
             Self::Library => "Local Library",
             Self::ListenTogether => "Listen Together",
             Self::Wrapped => "Wrapped",
+            Self::EditedSongs => "Edited Songs",
         }
     }
 }

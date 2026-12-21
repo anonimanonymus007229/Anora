@@ -145,6 +145,7 @@ impl Anora {
                         SettingsSection::Discord => "gamepad-2",
                         SettingsSection::ListenTogether => "headphones",
                         SettingsSection::Wrapped => "sparkles",
+                        SettingsSection::EditedSongs => "pencil",
                         SettingsSection::Desktop => "monitor",
                     };
                     div()
@@ -251,6 +252,7 @@ impl Anora {
             SettingsSection::Discord => self.settings_discord(cx),
             SettingsSection::ListenTogether => self.settings_listen_together(cx),
             SettingsSection::Wrapped => self.settings_wrapped(cx),
+            SettingsSection::EditedSongs => self.settings_edited_songs(cx),
             SettingsSection::Desktop => self.settings_desktop(cx),
         }
     }
@@ -1027,6 +1029,31 @@ impl Anora {
             switch("wrapped-sidebar", shown, self, move |a, on, cx| a.set_wrapped_hidden(year, !on, cx), cx),
         ));
         vec![group(self, &format!("{year} So Far"), rows)]
+    }
+
+    fn settings_edited_songs(&mut self, cx: &mut Context<Self>) -> Vec<AnyElement> {
+        let edits = self.song_edits();
+        let mut rows: Vec<AnyElement> = edits
+            .iter()
+            .enumerate()
+            .map(|(i, e)| {
+                let o = &e.original;
+                let was = format!("Was “{}” by {}{}", o.title, o.artist_line(), o.album.as_ref().map(|a| format!(" · {}", a.name)).unwrap_or_default());
+                let (edit_track, id) = (o.clone(), o.video_id.clone());
+                let controls = div()
+                    .flex()
+                    .gap(px(8.0))
+                    .child(pill_button(("edit-song", i), Some("pencil"), "Edit", false, self, move |a, _, cx| a.open_edit_song(edit_track.clone(), cx), cx))
+                    .child(pill_button(("revert-song", i), Some("rotate-ccw"), "Revert", false, self, move |a, _, cx| a.revert_song_edit(&id, cx), cx))
+                    .into_any_element();
+                let title = format!("{} — {}{}", e.title, e.artist, e.album.as_ref().map(|a| format!(" · {a}")).unwrap_or_default());
+                row(self, &title, &was, controls)
+            })
+            .collect();
+        if rows.is_empty() {
+            rows.push(row(self, "No edited songs", "Fix a song's title, artist or album from the player's … menu → Edit Song Info. Edits show in Anora and are what Last.fm and ListenBrainz get.", div().into_any_element()));
+        }
+        vec![group(self, "Edited Songs", rows)]
     }
 
     fn settings_listen_together(&mut self, _cx: &mut Context<Self>) -> Vec<AnyElement> {

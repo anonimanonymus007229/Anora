@@ -359,7 +359,8 @@ fn song_for_video(yt: &YouTube, db: &Database, track: &Track) -> Option<Track> {
 impl Anora {
     /// Puts the song in a music video's place in the queue; if it is playing,
     /// the cover, lyrics, history, scrobble and Discord status follow.
-    fn swap_in_song(&mut self, entry_id: &str, song: Track, cx: &mut Context<Self>) {
+    pub(crate) fn swap_in_song(&mut self, entry_id: &str, song: Track, cx: &mut Context<Self>) {
+        let song = self.edited(song);
         let Some(entry) = self.player.queue.iter_mut().find(|e| e.entry_id == entry_id) else { return };
         let video = std::mem::replace(&mut entry.track, song.clone());
         if !self.player.current().is_some_and(|e| e.entry_id == entry_id) {
@@ -565,6 +566,17 @@ impl Anora {
 
     /// Bookkeeping when a track becomes current.
     fn on_track_started(&mut self, cx: &mut Context<Self>) {
+        // The listener's edit of this song's info, before anything shows or scrobbles it.
+        if let Some(edit) = self.player.current().and_then(|e| self.song_edit(&e.track.video_id)) {
+            let i = self.player.index as usize;
+            let t = edit.apply(&self.player.queue[i].track);
+            if let Some(np) = self.player.now_playing.as_mut() {
+                let stats = np.stats.take();
+                *np = state::NowPlaying::from_track(&t);
+                np.stats = stats;
+            }
+            self.player.queue[i].track = t;
+        }
         let Some(entry) = self.player.current().cloned() else { return };
         let track = entry.track;
         self.notify_extensions("track_started", &track);

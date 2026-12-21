@@ -15,6 +15,7 @@ mod showcase;
 mod theme;
 mod autoscroll;
 mod autostart;
+mod edits;
 mod media_controls;
 mod song_drag;
 mod tray;

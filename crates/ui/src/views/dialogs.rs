@@ -21,6 +21,8 @@ pub enum DialogRequest {
     /// Name a new Anora playlist (then add `Track` to it, if given) or rename one.
     AnoraPlaylistName { rename: Option<i64>, add: Option<Track> },
     SleepCustom,
+    /// Correct the title, artist and album of a song (its original info).
+    EditSong(Track),
     Pipeline,
     /// The browser extension asks to pair: allow or refuse.
     PairExtension(String),
@@ -90,6 +92,13 @@ impl Anora {
             return self.open_anora_playlist_name(None, Some(track), cx);
         }
         self.dialog = Some(DialogRequest::AddToAnoraPlaylist(track));
+        cx.notify();
+    }
+
+    /// Edit a song's info: `track` as it plays, which may be edited already.
+    pub fn open_edit_song(&mut self, track: Track, cx: &mut Context<Self>) {
+        let original = self.song_edit(&track.video_id).map(|e| e.original).unwrap_or(track);
+        self.dialog = Some(DialogRequest::EditSong(original));
         cx.notify();
     }
 
@@ -230,6 +239,77 @@ impl Anora {
                                         window.close_dialog(cx);
                                     }),
                             ),
+                        )
+                });
+            }
+            DialogRequest::EditSong(original) => {
+                let edit = self.song_edit(&original.video_id);
+                let values = match &edit {
+                    Some(e) => [e.title.clone(), e.artist.clone(), e.album.clone().unwrap_or_default()],
+                    None => [original.title.clone(), original.artist_line(), original.album.as_ref().map(|a| a.name.clone()).unwrap_or_default()],
+                };
+                for (key, value) in ["edit_title", "edit_artist", "edit_album"].into_iter().zip(values) {
+                    if let Some(input) = self.fields.get(key).cloned() {
+                        input.update(cx, |s, cx| s.set_value(value, window, cx));
+                    }
+                }
+                if let Some(input) = self.fields.get("edit_title").cloned() {
+                    input.update(cx, |s, cx| s.focus(window, cx));
+                }
+                let edited = edit.is_some();
+                window.open_dialog(cx, move |dialog, _, cx| {
+                    let Some(app) = weak.upgrade() else { return dialog };
+                    let a = app.read(cx);
+                    let p = a.palette;
+                    let label = |text: &'static str| div().pt(px(8.0)).pb(px(4.0)).ty(ty::CALLOUT).text_color(p.secondary).child(text);
+                    let mut body = div().flex().flex_col();
+                    for (key, text) in [("edit_title", "Title"), ("edit_artist", "Artist"), ("edit_album", "Album")] {
+                        if let Some(i) = a.fields.get(key) {
+                            body = body.child(label(text)).child(Input::new(i));
+                        }
+                    }
+                    let button = |id: &'static str, text: &'static str, primary: bool| {
+                        div()
+                            .id(id)
+                            .px(px(14.0))
+                            .h(px(28.0))
+                            .flex()
+                            .items_center()
+                            .rounded(px(1000.0))
+                            .when(primary, |d| d.bg(p.key_bg).text_color(gpui_kit::white()))
+                            .when(!primary, |d| d.bg(p.hover).text_color(p.primary))
+                            .cursor_pointer()
+                            .child(text)
+                    };
+                    let (w, w2, save_original, revert_id) = (weak.clone(), weak.clone(), original.clone(), original.video_id.clone());
+                    dialog
+                        .title("Edit Song Info")
+                        .w(px(420.0))
+                        .child(body)
+                        .child(div().pt(px(10.0)).ty(ty::CALLOUT).text_color(p.secondary).child("Shown in Anora and sent to Last.fm and ListenBrainz from now on. Settings → Edited Songs lists every song you edit."))
+                        .child(
+                            div()
+                                .flex()
+                                .justify_end()
+                                .gap(px(8.0))
+                                .pt(px(12.0))
+                                .when(edited, |d| {
+                                    d.child(button("edit-song-revert", "Revert to Original", false).on_click(move |_, window, cx| {
+                                        let id = revert_id.clone();
+                                        let _ = w2.update(cx, |this, cx| this.revert_song_edit(&id, cx));
+                                        window.close_dialog(cx);
+                                    }))
+                                })
+                                .child(button("edit-song-save", "Save", true).on_click(move |_, window, cx| {
+                                    let original = save_original.clone();
+                                    let _ = w.update(cx, |this, cx| {
+                                        let title = this.field_value("edit_title", cx).trim().to_string();
+                                        let artist = this.field_value("edit_artist", cx).trim().to_string();
+                                        let album = Some(this.field_value("edit_album", cx).trim().to_string()).filter(|s| !s.is_empty());
+                                        this.save_song_edit(original, title, artist, album, cx);
+                                    });
+                                    window.close_dialog(cx);
+                                })),
                         )
                 });
             }

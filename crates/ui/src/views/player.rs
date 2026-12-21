@@ -913,7 +913,15 @@ pub(crate) fn player_menu(menu: gpui_kit::component::menu::PopupMenu, weak: Weak
     };
     let mut m = menu;
     if let Some(t) = &track {
-        m = track_menu(m, t, weak.clone(), cx).separator();
+        m = track_menu(m, t, weak.clone(), cx);
+        if !t.video_id.starts_with("spotify:") {
+            let (w, t) = (weak.clone(), t.clone());
+            m = m.item(PopupMenuItem::new("Edit Song Info…").icon(Icon::empty().path(crate::assets::icon("pencil"))).on_click(move |_, _, cx| {
+                let t = t.clone();
+                let _ = w.update(cx, |this, cx| this.open_edit_song(t, cx));
+            }));
+        }
+        m = m.separator();
     }
     m = m.label(match &sleep_label {
         Some(l) => format!("Sleep Timer — {l}"),
