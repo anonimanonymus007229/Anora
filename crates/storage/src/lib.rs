@@ -316,6 +316,7 @@ impl LocalTrack {
             plays: None,
             unavailable: None,
             local_path: Some(self.path.clone()),
+            video: Some(false),
         }
     }
 }

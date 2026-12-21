@@ -287,6 +287,8 @@ fn decode(deck: &Deck, spec: &TrackSpec, p: &DeckParams) -> Result<()> {
         if let Some(e) = &ext {
             hint.with_extension(e);
         }
+        // Fragmented YouTube streams and segments only read forward: seek them by reopening.
+        let seekable = src.is_seekable();
         let mss = MediaSourceStream::new(src, Default::default());
         let probed = symphonia::default::get_probe()
             .format(&hint, mss, &FormatOptions { enable_gapless: true, ..Default::default() }, &MetadataOptions::default())
@@ -301,7 +303,9 @@ fn decode(deck: &Deck, spec: &TrackSpec, p: &DeckParams) -> Result<()> {
             t.seconds as f64 + t.frac
         }).map(|d| d + src_offset).or(spec.duration_hint);
         if let Some(d) = duration {
-            *deck.duration.lock() = Some(d);
+            if src_offset == 0.0 || deck.duration().is_none() {
+                *deck.duration.lock() = Some(d);
+            }
         }
         let info = DecodedInfo {
             codec: symphonia::default::get_codecs().get_codec(cp.codec).map(|d| d.short_name.to_string()).unwrap_or_else(|| "unknown".into()),
@@ -348,6 +352,10 @@ fn decode(deck: &Deck, spec: &TrackSpec, p: &DeckParams) -> Result<()> {
                 drop(ring);
                 deck.position.store(to.to_bits(), Ordering::Relaxed);
                 deck.finished.store(false, Ordering::Release);
+                if !seekable {
+                    start = to;
+                    continue 'open;
+                }
                 match format.seek(SeekMode::Accurate, SeekTo::Time { time: Time::from((to - src_offset).max(0.0)), track_id: Some(track.id) }) {
                     Ok(_) => {
                         decoder.reset();

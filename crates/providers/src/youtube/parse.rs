@@ -322,6 +322,7 @@ pub fn track_row(v: &Value, album_art: Option<&str>, album: Option<&AlbumRef>) -
         plays,
         unavailable: unavailable.then_some(Unavailable::Greyed),
         local_path: None,
+        video: matches!(it.kind, ItemKind::Song | ItemKind::Video).then_some(it.kind == ItemKind::Video),
     })
 }
 
@@ -766,6 +767,11 @@ pub fn panel_track(v: &Value) -> Option<Track> {
     let r = v.get("playlistPanelVideoRenderer").or_else(|| v.pointer("/playlistPanelVideoWrapperRenderer/primaryRenderer/playlistPanelVideoRenderer"))?;
     let vid = r["videoId"].as_str().or_else(|| at(r, "/navigationEndpoint/watchEndpoint/videoId").as_str())?;
     let by = byline(runs(&r["longBylineText"]));
+    let video = match at(r, "/navigationEndpoint/watchEndpoint/watchEndpointMusicSupportedConfigs/watchEndpointMusicConfig/musicVideoType").as_str() {
+        Some("MUSIC_VIDEO_TYPE_OMV" | "MUSIC_VIDEO_TYPE_UGC" | "MUSIC_VIDEO_TYPE_OFFICIAL_SOURCE_MUSIC") => Some(true),
+        Some("MUSIC_VIDEO_TYPE_ATV") => Some(false),
+        _ => None,
+    };
     Some(Track {
         video_id: vid.into(),
         title: text(&r["title"]),
@@ -778,6 +784,7 @@ pub fn panel_track(v: &Value) -> Option<Track> {
         plays: None,
         unavailable: None,
         local_path: None,
+        video,
     })
 }
 
