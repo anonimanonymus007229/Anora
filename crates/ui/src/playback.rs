@@ -149,7 +149,7 @@ fn resolve_youtube(yt: &YouTube, db: &Database, modules: &[ModuleEntry], plugin:
     // Known audio songs (`video == Some(false)`) skip the `/next` round-trip
     // entirely. For unknown/video entries, hit the cache first; on a miss,
     // look up the song version in parallel with resolving the stream.
-    let (song, stream_res) = if stream_retry > 0 || search_yt.video == Some(false) {
+    let (song, stream_res) = if search_yt.video == Some(false) {
         (None, resolve_id(&search_yt.video_id))
     } else if let Some(cached) = cached_song_for_video(db, &search_yt.video_id) {
         let target = cached.as_ref().unwrap_or(&search_yt);

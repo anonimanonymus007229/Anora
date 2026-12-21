@@ -287,6 +287,8 @@ fn decode(deck: &Deck, spec: &TrackSpec, p: &DeckParams) -> Result<()> {
         if let Some(e) = &ext {
             hint.with_extension(e);
         }
+        // Fragmented YouTube streams and segments only read forward: seek them by reopening.
+        let seekable = src.is_seekable();
         let mss = MediaSourceStream::new(src, Default::default());
         let probed = symphonia::default::get_probe()
             .format(&hint, mss, &FormatOptions { enable_gapless: true, ..Default::default() }, &MetadataOptions::default())
@@ -350,6 +352,10 @@ fn decode(deck: &Deck, spec: &TrackSpec, p: &DeckParams) -> Result<()> {
                 drop(ring);
                 deck.position.store(to.to_bits(), Ordering::Relaxed);
                 deck.finished.store(false, Ordering::Release);
+                if !seekable {
+                    start = to;
+                    continue 'open;
+                }
                 match format.seek(SeekMode::Accurate, SeekTo::Time { time: Time::from((to - src_offset).max(0.0)), track_id: Some(track.id) }) {
                     Ok(_) => {
                         decoder.reset();
