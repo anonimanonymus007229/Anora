@@ -58,13 +58,13 @@ Anora started as a native port of the [BitChord](https://bitchord.in) web app an
     <td width="50%" valign="top">
 
 #### Listening
-- **YouTube Music**: home, search, albums, artists, playlists, your library and history.
+- **YouTube Music**: home, search, albums, artists, playlists, your library and history. Click any artist or album name to go there.
 - **Spotify playlists and liked songs**, matched to YouTube Music and played from there.
 - **Your own music**: add folders and Anora scans them. Rescanning updates every page at once.
 - **Age-restricted songs still play**: from another upload of the same song, your own file of it, or an extension that has it.
 - **Downloads** with the album's cover, year, track number and album artist embedded.
 - **Artist pages** with full-bleed artwork, top songs, latest release and the bio.
-- **Anora playlists**: kept on your computer, with songs from YouTube Music, Spotify and your own files side by side. Any song can also go into a YouTube Music playlist.
+- **Anora playlists**: kept on your computer, with songs from YouTube Music, Spotify and your own files side by side. Any song can also go into a YouTube Music playlist, picked from a list you can search and sort A–Z.
 - **Copy to YouTube Music**: turn a Spotify or Anora playlist into a private YouTube Music playlist in one click.
 - **YouTube tab**: search all of YouTube, for music YouTube Music doesn't carry: unreleased songs, live sets, covers and remixes.
 - **Extensions**: add sources that search, play, download and find lyrics, plus playlists, song-menu commands and now-playing hooks. Try the [Internet Archive extension](https://github.com/skidium/Anora/releases/latest): free concerts, old records and Creative Commons music, lossless where the uploader shared it. [Write your own](https://skidium.github.io/Anora/extensions.html) in Rust.
@@ -90,6 +90,7 @@ Anora started as a native port of the [BitChord](https://bitchord.in) web app an
 
 #### The app
 - **Full-screen player** with an animated backdrop drawn from the artwork.
+- **Album covers up close**: click a cover to bring it up large; it tilts toward the pointer.
 - **Last.fm and ListenBrainz scrobbling**: pauses count, skips after the threshold still count.
 - **Edit a song's info**: fix the title, artist or album of what's playing (player's … menu → Edit Song Info). Anora shows and scrobbles your version every time it plays; Settings › Edited Songs lists them to change or revert.
 - **Discord presence** through the local Discord app. Anora never asks for your Discord token.
@@ -111,7 +112,7 @@ Anora started as a native port of the [BitChord](https://bitchord.in) web app an
 
 **Windows**
 
-Get `Anora-Setup-1.7.4.exe` from the [latest release](https://github.com/skidium/Anora/releases/latest) and run it. It installs for your user only, so it doesn't ask for admin rights. It adds Anora to the Start menu, and you remove it from **Settings → Apps** like anything else.
+Get `Anora-Setup-1.7.5.exe` from the [latest release](https://github.com/skidium/Anora/releases/latest) and run it. It installs for your user only, so it doesn't ask for admin rights. It adds Anora to the Start menu, and you remove it from **Settings → Apps** like anything else.
 
 If you used BitChord's desktop build before, Anora moves its settings, library and sign-ins over the first time it starts.
 
@@ -171,7 +172,7 @@ cargo build --release -p anora
 iscc installer\anora.iss
 ```
 
-You get `target\installer\Anora-Setup-1.7.4.exe`.
+You get `target\installer\Anora-Setup-1.7.5.exe`.
 
 ---
 
