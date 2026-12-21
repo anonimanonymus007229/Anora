@@ -343,6 +343,150 @@ pub struct RowContext {
     pub numbered: bool,
 }
 
+/// A clickable link inside a row or card that navigates without triggering the
+/// parent's mouse-down drag or click handler.
+fn inline_nav_link(
+    id: SharedString,
+    text: String,
+    route: Option<Route>,
+    truncate: bool,
+    cx: &mut Context<Anora>,
+) -> Stateful<Div> {
+    div()
+        .id(id)
+        .when(truncate, |d| d.min_w_0().truncate())
+        .when(!truncate, |d| d.flex_none())
+        .when(route.is_some(), |d| d.cursor_pointer().hover(|s| s.underline()))
+        .child(text)
+        .when_some(route, |d, r| {
+            d.on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                    cx.stop_propagation();
+                    this.navigate(r.clone(), cx);
+                }))
+        })
+}
+
+/// Renders a list of artists with clickable links for every artist that has an
+/// id. When `conjunction` is true, joins like `model::join_artists` (`", "` and
+/// `" & "`); otherwise joins with `", "`.
+pub fn artist_links(
+    id_prefix: impl AsRef<str>,
+    artists: &[model::ArtistRef],
+    conjunction: bool,
+    color: Hsla,
+    cx: &mut Context<Anora>,
+) -> AnyElement {
+    let prefix = id_prefix.as_ref();
+    if artists.is_empty() {
+        return div().truncate().ty(ty::BODY).text_color(color).into_any_element();
+    }
+    if artists.len() == 1 {
+        let a = &artists[0];
+        let route = a.id.clone().map(|id| Route::Artist { id });
+        return div()
+            .flex()
+            .min_w_0()
+            .ty(ty::BODY)
+            .text_color(color)
+            .child(inline_nav_link(SharedString::from(format!("{prefix}-artist-0")), a.name.clone(), route, true, cx))
+            .into_any_element();
+    }
+    let mut line = div().flex().min_w_0().overflow_hidden().whitespace_nowrap().ty(ty::BODY).text_color(color);
+    for (i, a) in artists.iter().enumerate() {
+        if i > 0 {
+            let sep = if conjunction && i + 1 == artists.len() { " & " } else { ", " };
+            line = line.child(div().flex_none().child(sep));
+        }
+        let route = a.id.clone().map(|id| Route::Artist { id });
+        // The last name gives way with an ellipsis when the line is too long.
+        let last = i + 1 == artists.len();
+        line = line.child(inline_nav_link(SharedString::from(format!("{prefix}-artist-{i}")), a.name.clone(), route, last, cx));
+    }
+    line.into_any_element()
+}
+
+/// Splits a card subtitle into plain text and clickable artist/album segments.
+/// Preserves separators (`" • "`, `" · "`, `", "`, `" & "`) and only matches
+/// exact names on delimiter boundaries.
+fn subtitle_segments(
+    subtitle: &str,
+    artists: &[model::ArtistRef],
+    album: Option<&model::AlbumRef>,
+) -> Vec<(String, Option<Route>)> {
+    let mut targets: Vec<(&str, Route)> = artists
+        .iter()
+        .filter_map(|a| (!a.name.is_empty()).then_some((a.name.as_str(), Route::Artist { id: a.id.clone()? })))
+        .collect();
+    if let Some(al) = album {
+        if let Some(id) = al.id.clone() {
+            if !al.name.is_empty() {
+                targets.push((al.name.as_str(), Route::Album { id }));
+            }
+        }
+    }
+    if targets.is_empty() {
+        return vec![(subtitle.to_string(), None)];
+    }
+    // Prefer longer names first so overlapping names match completely.
+    targets.sort_by(|a, b| b.0.len().cmp(&a.0.len()));
+
+    let is_boundary = |c: char| c.is_whitespace() || matches!(c, ',' | '&');
+    let mut out: Vec<(String, Option<Route>)> = Vec::new();
+    fn push_plain(out: &mut Vec<(String, Option<Route>)>, s: &str) {
+        if s.is_empty() {
+            return;
+        }
+        if let Some((last, None)) = out.last_mut() {
+            last.push_str(s);
+        } else {
+            out.push((s.to_string(), None));
+        }
+    }
+
+    let mut rest = subtitle;
+    loop {
+        let next_sep = [" • ", " · "]
+            .iter()
+            .filter_map(|sep| rest.find(sep).map(|idx| (idx, *sep)))
+            .min_by_key(|(idx, _)| *idx);
+        let (field, sep) = match next_sep {
+            Some((idx, sep)) => (&rest[..idx], Some(sep)),
+            None => (rest, None),
+        };
+        let mut cursor = 0usize;
+        let mut plain_start = 0usize;
+        while cursor < field.len() {
+            let tail = &field[cursor..];
+            let before_ok = field[..cursor].chars().next_back().is_none_or(is_boundary);
+            let matched = if before_ok {
+                targets.iter().find(|(name, _)| {
+                    tail.starts_with(name)
+                        && tail[name.len()..].chars().next().is_none_or(is_boundary)
+                })
+            } else {
+                None
+            };
+            if let Some((name, route)) = matched {
+                push_plain(&mut out, &field[plain_start..cursor]);
+                out.push(((*name).to_string(), Some(route.clone())));
+                cursor += name.len();
+                plain_start = cursor;
+            } else {
+                cursor += tail.chars().next().map(char::len_utf8).unwrap_or(1);
+            }
+        }
+        push_plain(&mut out, &field[plain_start..]);
+        if let Some(s) = sep {
+            push_plain(&mut out, s);
+            rest = &rest[field.len() + s.len()..];
+        } else {
+            break;
+        }
+    }
+    out
+}
+
 /// One row of a track list (web `TrackRow`): number or artwork, title and
 /// artist, album, duration, a "…" menu, the playing indicator.
 pub fn track_row(app: &mut Anora, ctx: &RowContext, i: usize, cx: &mut Context<Anora>) -> AnyElement {
@@ -376,6 +520,20 @@ pub fn track_row(app: &mut Anora, ctx: &RowContext, i: usize, cx: &mut Context<A
         div().into_any_element()
     };
     let album_line = t.album.as_ref().map(|a| a.name.clone()).unwrap_or_default();
+    let album_route = t.album.as_ref().and_then(|a| a.id.clone()).map(|id| Route::Album { id });
+    let row_prefix = format!("{}-{i}", ctx.id);
+    let artist_line = match &t.unavailable {
+        Some(model::Unavailable::Matching) if t.local_path.is_none() => {
+            div().truncate().ty(ty::BODY).text_color(p.secondary).child("Finding on YouTube Music…").into_any_element()
+        }
+        // Spotify rows look in the user's files first (when they have any).
+        Some(model::Unavailable::Missing) if t.local_path.is_none() => {
+            let lib = &app.settings.library;
+            let text = if lib.spotify_local_first && !lib.folders.is_empty() { "Not on YouTube Music or in your files" } else { "Not on YouTube Music" };
+            div().truncate().ty(ty::BODY).text_color(p.secondary).child(text).into_any_element()
+        }
+        _ => artist_links(&row_prefix, &t.artists, true, p.secondary, cx),
+    };
     let w2 = weak.clone();
     div()
         .id((ctx.id, i))
@@ -405,17 +563,20 @@ pub fn track_row(app: &mut Anora, ctx: &RowContext, i: usize, cx: &mut Context<A
                         .child(div().truncate().ty(ty::BODY).text_color(title_color).child(t.title.clone()))
                         .when(t.explicit, |d| d.child(explicit_badge(app))),
                 )
-                .child(div().truncate().ty(ty::BODY).text_color(p.secondary).child(match &t.unavailable {
-                    Some(model::Unavailable::Matching) if t.local_path.is_none() => "Finding on YouTube Music…".to_string(),
-                    // Spotify rows look in the user's files first (when they have any).
-                    Some(model::Unavailable::Missing) if t.local_path.is_none() => {
-                        let lib = &app.settings.library;
-                        if lib.spotify_local_first && !lib.folders.is_empty() { "Not on YouTube Music or in your files" } else { "Not on YouTube Music" }.to_string()
-                    }
-                    _ => t.artist_line(),
-                })),
+                .child(artist_line),
         )
-        .when(ctx.show_album, |d| d.child(div().w(relative(0.28)).flex_none().truncate().ty(ty::BODY).text_color(p.secondary).child(album_line)))
+        .when(ctx.show_album, |d| {
+            d.child(
+                div()
+                    .w(relative(0.28))
+                    .flex_none()
+                    .flex()
+                    .min_w_0()
+                    .ty(ty::BODY)
+                    .text_color(p.secondary)
+                    .child(inline_nav_link(SharedString::from(format!("{row_prefix}-album")), album_line, album_route, true, cx)),
+            )
+        })
         .when_some(download, |d, s| {
             d.child(match s {
                 DownloadState::Running(f) => div().ty(ty::CALLOUT).text_color(p.secondary).child(format!("{:.0}%", f * 100.0)).into_any_element(),
@@ -556,6 +717,27 @@ pub fn card(app: &mut Anora, item: &MusicItem, id: (&'static str, usize), width:
     let it = item.clone();
     let menu_track = item.as_track();
     let weak = cx.weak_entity();
+    let subtitle_el = if item.subtitle.is_empty() {
+        None
+    } else if round || (!item.artists.iter().any(|a| a.id.is_some()) && !item.album.as_ref().is_some_and(|a| a.id.is_some())) {
+        Some(div().truncate().ty(ty::BODY).text_color(p.secondary).child(item.subtitle.clone()).into_any_element())
+    } else {
+        let segs = subtitle_segments(&item.subtitle, &item.artists, item.album.as_ref());
+        let count = segs.len();
+        let mut line = div().flex().min_w_0().overflow_hidden().whitespace_nowrap().ty(ty::BODY).text_color(p.secondary);
+        for (si, (text, route)) in segs.into_iter().enumerate() {
+            // The last piece gives way with an ellipsis when the line is too long.
+            let last = si + 1 == count;
+            line = line.child(if let Some(r) = route {
+                inline_nav_link(SharedString::from(format!("{}-{}-sub-{si}", id.0, id.1)), text, Some(r), last, cx).into_any_element()
+            } else if last {
+                div().min_w_0().truncate().child(text).into_any_element()
+            } else {
+                div().flex_none().child(text).into_any_element()
+            });
+        }
+        Some(line.into_any_element())
+    };
     div()
         .id(id)
         .w(px(width))
@@ -571,7 +753,7 @@ pub fn card(app: &mut Anora, item: &MusicItem, id: (&'static str, usize), width:
                 .flex_col()
                 .when(round, |d| d.items_center())
                 .child(div().line_clamp(2).ty(ty::BODY).text_color(p.primary).child(item.title.clone()))
-                .when(!item.subtitle.is_empty(), |d| d.child(div().truncate().ty(ty::BODY).text_color(p.secondary).child(item.subtitle.clone()))),
+                .when_some(subtitle_el, |d, s| d.child(s)),
         )
         .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
             this.play_item(&it, Anora::source(&it.title, SourceType::Home, Some(&it.id)), cx);
@@ -726,4 +908,40 @@ pub fn empty_state(app: &Anora, icon_name: &str, title: &str, body: &str) -> Any
         .child(div().ty(ty::TITLE_2_EMPHASIZED).text_color(p.primary).child(title.to_string()))
         .child(div().max_w(px(420.0)).text_center().ty(ty::BODY).text_color(p.secondary).child(body.to_string()))
         .into_any_element()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::subtitle_segments;
+    use model::{AlbumRef, ArtistRef};
+    use state::ui::Route;
+
+    #[test]
+    fn links_artists_and_album_on_boundaries_only() {
+        let artists = vec![
+            ArtistRef { name: "Travis Scott".into(), id: Some("UC1".into()) },
+            ArtistRef { name: "Drake".into(), id: Some("UC2".into()) },
+            ArtistRef { name: "A".into(), id: Some("UC3".into()) },
+        ];
+        let album = AlbumRef { name: "ASTROWORLD".into(), id: Some("MPRE1".into()) };
+        let segs = subtitle_segments("Album • Travis Scott & Drake • ASTROWORLD", &artists, Some(&album));
+        assert_eq!(
+            segs,
+            vec![
+                ("Album • ".into(), None),
+                ("Travis Scott".into(), Some(Route::Artist { id: "UC1".into() })),
+                (" & ".into(), None),
+                ("Drake".into(), Some(Route::Artist { id: "UC2".into() })),
+                (" • ".into(), None),
+                ("ASTROWORLD".into(), Some(Route::Album { id: "MPRE1".into() })),
+            ]
+        );
+    }
+
+    #[test]
+    fn leaves_unlinked_subtitles_plain() {
+        let artists = vec![ArtistRef { name: "Ed Sheeran".into(), id: None }];
+        let segs = subtitle_segments("Ed Sheeran, Imagine Dragons", &artists, None);
+        assert_eq!(segs, vec![("Ed Sheeran, Imagine Dragons".into(), None)]);
+    }
 }

@@ -711,6 +711,7 @@ impl Anora {
         let dropping = self.queue_drop == Some(i) && self.queue_drag.is_some_and(|f| f != i);
         let dragged = self.queue_drag == Some(i);
         let duration = e.track.duration_sec.map(|d| clock(d as f64)).unwrap_or_default();
+        let artists_el = artist_links(format!("queue-{i}"), &e.track.artists, false, p.secondary, cx);
         let layout = self.queue_layout.clone();
         div()
             .id(("queue", i))
@@ -767,7 +768,7 @@ impl Anora {
                     .min_w_0()
                     .cursor_pointer()
                     .child(div().truncate().ty(ty::BODY).text_color(p.primary).child(e.track.title.clone()))
-                    .child(div().truncate().ty(ty::BODY).text_color(p.secondary).child(e.track.artists.iter().map(|a| a.name.clone()).collect::<Vec<_>>().join(", "))),
+                    .child(artists_el),
             )
             .child(
                 div()
