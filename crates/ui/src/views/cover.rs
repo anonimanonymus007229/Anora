@@ -2,8 +2,9 @@
 //! collection header). It tilts toward the pointer like a card under a lamp:
 //! the corner under the pointer presses in and the opposite one rises.
 //!
-//! gpui draws images only as upright rectangles, so the tilted cover is drawn
-//! as a grid of tiles, each the image clipped to where its patch lands.
+//! gpui draws images only as upright rectangles, so while the cover is tilted
+//! it is warped on the CPU into an image of exactly the screen pixels it
+//! covers, with smooth edges and rounded corners.
 
 use std::cell::Cell;
 use std::rc::Rc;
@@ -21,13 +22,27 @@ const OPEN_MS: f32 = 380.0;
 const CLOSE_MS: f32 = 260.0;
 /// The most the cover turns, in radians (about 16°), with the pointer at an edge.
 const MAX_TILT: f32 = 0.28;
-const GRID: usize = 16;
 
 #[derive(Default)]
 pub struct CoverZoom {
     /// Where the header's art was last drawn: the cover flies out from there.
     pub slot: Rc<Cell<Option<Bounds<Pixels>>>>,
     open: Option<Open>,
+    /// The last warped frame and what it was drawn for.
+    warped: Option<(WarpKey, Bounds<Pixels>, Arc<RenderImage>)>,
+    /// Frames replaced since the last render, freed from the atlas then.
+    retired: Vec<Arc<RenderImage>>,
+    /// A frame being warped off the UI thread (one at a time).
+    busy: bool,
+}
+
+#[derive(Clone, Copy, PartialEq)]
+struct WarpKey {
+    image: ImageId,
+    bounds: Bounds<Pixels>,
+    tilt: (f32, f32),
+    radius: f32,
+    scale: f32,
 }
 
 struct Open {
@@ -56,38 +71,92 @@ fn angles(nx: f32, ny: f32) -> (f32, f32) {
     (-ny * MAX_TILT, nx * MAX_TILT)
 }
 
-fn paint_tilted(image: &Arc<RenderImage>, b: Bounds<Pixels>, tilt: (f32, f32), radius: f32, window: &mut Window) {
-    let side = f32::from(b.size.width);
-    let c = (f32::from(b.center().x), f32::from(b.center().y));
-    let (ax, ay) = angles(tilt.0, tilt.1);
-    if ax.abs() < 1e-4 && ay.abs() < 1e-4 {
-        let _ = window.paint_image(b, b, Corners::all(px(radius)), image.clone(), 0, false);
-        return;
-    }
-    let step = 1.0 / GRID as f32;
-    for j in 0..GRID {
-        for i in 0..GRID {
-            let (u0, v0) = (i as f32 * step, j as f32 * step);
-            let pts = [(u0, v0), (u0 + step, v0), (u0, v0 + step), (u0 + step, v0 + step)].map(|(u, v)| project(u, v, ax, ay, side, c));
-            let (l, r) = pts.iter().fold((f32::MAX, f32::MIN), |(l, r), p| (l.min(p.0), r.max(p.0)));
-            let (t, bt) = pts.iter().fold((f32::MAX, f32::MIN), |(t, b), p| (t.min(p.1), b.max(p.1)));
-            // Half a pixel over each edge, so no seam shows between tiles.
-            let (l, t, r, bt) = (l - 0.5, t - 0.5, r + 0.5, bt + 0.5);
-            let clip = Bounds { origin: point(px(l), px(t)), size: size(px(r - l), px(bt - t)) };
-            let (w, h) = ((r - l) / step, (bt - t) / step);
-            let whole = Bounds { origin: point(px(l - u0 * w), px(t - v0 * h)), size: size(px(w), px(h)) };
-            let k = (pts.iter().map(|p| p.0).fold(f32::MIN, f32::max) - pts.iter().map(|p| p.0).fold(f32::MAX, f32::min)) / (step * side);
-            let rr = px(radius * k);
-            let last = GRID - 1;
-            let corners = Corners {
-                top_left: if i == 0 && j == 0 { rr } else { px(0.0) },
-                top_right: if i == last && j == 0 { rr } else { px(0.0) },
-                bottom_left: if i == 0 && j == last { rr } else { px(0.0) },
-                bottom_right: if i == last && j == last { rr } else { px(0.0) },
-            };
-            let _ = window.paint_image(clip, whole, corners, image.clone(), 0, false);
+/// The 3x3 map from the unit square onto `quad` (corners at (0,0), (1,0), (1,1), (0,1)).
+fn square_to_quad(q: [(f32, f32); 4]) -> [[f32; 3]; 3] {
+    let [(x0, y0), (x1, y1), (x2, y2), (x3, y3)] = q;
+    let (sx, sy) = (x0 - x1 + x2 - x3, y0 - y1 + y2 - y3);
+    let (dx1, dx2, dy1, dy2) = (x1 - x2, x3 - x2, y1 - y2, y3 - y2);
+    let den = dx1 * dy2 - dx2 * dy1;
+    let (g, h) = if den.abs() < 1e-9 { (0.0, 0.0) } else { ((sx * dy2 - dx2 * sy) / den, (dx1 * sy - sx * dy1) / den) };
+    [[x1 - x0 + g * x1, x3 - x0 + h * x3, x0], [y1 - y0 + g * y1, y3 - y0 + h * y3, y0], [g, h, 1.0]]
+}
+
+/// The inverse map (up to scale, which the divide cancels).
+fn adjugate(m: [[f32; 3]; 3]) -> [[f32; 3]; 3] {
+    let c = |r0: usize, r1: usize, c0: usize, c1: usize| m[r0][c0] * m[r1][c1] - m[r0][c1] * m[r1][c0];
+    [[c(1, 2, 1, 2), -c(0, 2, 1, 2), c(0, 1, 1, 2)], [-c(1, 2, 0, 2), c(0, 2, 0, 2), -c(0, 1, 0, 2)], [c(1, 2, 0, 1), -c(0, 2, 0, 1), c(0, 1, 0, 1)]]
+}
+
+fn apply(m: &[[f32; 3]; 3], x: f32, y: f32) -> (f32, f32) {
+    let w = m[2][0] * x + m[2][1] * y + m[2][2];
+    ((m[0][0] * x + m[0][1] * y + m[0][2]) / w, (m[1][0] * x + m[1][1] * y + m[1][2]) / w)
+}
+
+/// `src` (BGRA) drawn onto the quad, as an image of the device pixels in
+/// `out` (`scale` per logical px). `radius` rounds the corners, in cover px of a `side`-px cover.
+fn warp(src: &RenderImage, quad: [(f32, f32); 4], out: (i32, i32, u32, u32), scale: f32, radius: f32, side: f32) -> Arc<RenderImage> {
+    let inv = adjugate(square_to_quad(quad));
+    let (sw, sh) = (src.size(0).width.0 as usize, src.size(0).height.0 as usize);
+    let bytes = src.as_bytes(0).unwrap_or(&[]);
+    let (ox, oy, w, h) = out;
+    let mut buf = image::RgbaImage::new(w, h);
+    let r = (radius / side).clamp(0.0, 0.5);
+    let threads = std::thread::available_parallelism().map(|n| n.get()).unwrap_or(4).min(8);
+    let rows_per = (h as usize).div_ceil(threads).max(1);
+    // Well inside the cover (more than this in uv), pixels are fully covered.
+    let inner = 4.0 * scale.recip() / side;
+    let px_at = |x: usize, y: usize| {
+        let i = (y * sw + x) * 4;
+        bytes.get(i..i + 4).map(|b| [b[0] as f32, b[1] as f32, b[2] as f32, b[3] as f32]).unwrap_or([0.0; 4])
+    };
+    std::thread::scope(|scope| {
+        for (chunk, rows) in buf.chunks_mut(rows_per * w as usize * 4).enumerate() {
+            scope.spawn(move || {
+                for (k, out_row) in rows.chunks_exact_mut(w as usize * 4).enumerate() {
+                    let ly = (oy as f32 + (chunk * rows_per + k) as f32 + 0.5) / scale;
+                    // The map is linear along a row before its divide: step it.
+                    let lx0 = (ox as f32 + 0.5) / scale;
+                    let step = 1.0 / scale;
+                    let mut n = [inv[0][0] * lx0 + inv[0][1] * ly + inv[0][2], inv[1][0] * lx0 + inv[1][1] * ly + inv[1][2], inv[2][0] * lx0 + inv[2][1] * ly + inv[2][2]];
+                    let dn = [inv[0][0] * step, inv[1][0] * step, inv[2][0] * step];
+                    for (x, px) in out_row.chunks_exact_mut(4).enumerate() {
+                        let (u, v) = (n[0] / n[2], n[1] / n[2]);
+                        n = [n[0] + dn[0], n[1] + dn[1], n[2] + dn[2]];
+                        let (qx, qy) = ((u - 0.5).abs() - (0.5 - r), (v - 0.5).abs() - (0.5 - r));
+                        let (ex, ey) = (qx.max(0.0), qy.max(0.0));
+                        let d = (ex * ex + ey * ey).sqrt() + qx.max(qy).min(0.0) - r;
+                        let cover = if d < -inner {
+                            1.0
+                        } else {
+                            // How much of the cover one pixel spans here, for a one-pixel soft edge.
+                            let lx = (ox as f32 + x as f32 + 0.5) / scale;
+                            let (u1, v1) = apply(&inv, lx + step, ly);
+                            let (u2, v2) = apply(&inv, lx, ly + step);
+                            let span = (u1 - u).hypot(v1 - v).max((u2 - u).hypot(v2 - v)).max(1e-6);
+                            (0.5 - d / span).clamp(0.0, 1.0)
+                        };
+                        if cover <= 0.0 || bytes.is_empty() {
+                            continue;
+                        }
+                        // Bilinear, clamped to the cover so its edge colour runs to the edge.
+                        let fx = (u.clamp(0.0, 1.0) * sw as f32 - 0.5).clamp(0.0, sw as f32 - 1.0);
+                        let fy = (v.clamp(0.0, 1.0) * sh as f32 - 0.5).clamp(0.0, sh as f32 - 1.0);
+                        let (x0, y0) = (fx as usize, fy as usize);
+                        let (x1, y1) = ((x0 + 1).min(sw - 1), (y0 + 1).min(sh - 1));
+                        let (tx, ty) = (fx - x0 as f32, fy - y0 as f32);
+                        let (a, b, c, e) = (px_at(x0, y0), px_at(x1, y0), px_at(x0, y1), px_at(x1, y1));
+                        for ch in 0..4 {
+                            let top = a[ch] + (b[ch] - a[ch]) * tx;
+                            let bottom = c[ch] + (e[ch] - c[ch]) * tx;
+                            let value = (top + (bottom - top) * ty) * if ch == 3 { cover } else { 1.0 };
+                            px[ch] = (value + 0.5) as u8; // `as` saturates; `round()` is a slow call on Windows
+                        }
+                    }
+                }
+            });
         }
-    }
+    });
+    Arc::new(RenderImage::new(vec![image::Frame::new(buf)]))
 }
 
 impl Anora {
@@ -120,6 +189,9 @@ impl Anora {
     }
 
     pub fn render_cover(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Option<AnyElement> {
+        for old in self.cover.retired.drain(..) {
+            let _ = window.drop_image(old);
+        }
         let o = self.cover.open.as_ref()?;
         let thumb = o.thumbnail.clone();
         let vp = window.viewport_size();
@@ -145,6 +217,9 @@ impl Anora {
         };
         if o.closing.is_some() && t <= 0.0 {
             self.cover.open = None;
+            if let Some((_, _, old)) = self.cover.warped.take() {
+                let _ = window.drop_image(old);
+            }
             cx.notify();
             return None;
         }
@@ -162,6 +237,42 @@ impl Anora {
             size: size(px(lerp(f32::from(from.size.width), side, t)), px(lerp(f32::from(from.size.width), side, t))),
         };
         let radius = lerp(size::R_ART_LARGE, 14.0, t);
+        // Tilted: the warped frame, redrawn only when something about it changed.
+        let (ax, ay) = angles(tilt.0, tilt.1);
+        let tilted = ax.abs() > 1e-3 || ay.abs() > 1e-3;
+        let warped = match (&image, tilted) {
+            (Some(image), true) => {
+                let scale = window.scale_factor();
+                let key = WarpKey { image: image.id, bounds: b, tilt, radius, scale };
+                if !self.cover.busy && self.cover.warped.as_ref().is_none_or(|(k, _, _)| *k != key) {
+                    let side = f32::from(b.size.width);
+                    let c = (f32::from(b.center().x), f32::from(b.center().y));
+                    let quad = [(0.0, 0.0), (1.0, 0.0), (1.0, 1.0), (0.0, 1.0)].map(|(u, v)| project(u, v, ax, ay, side, c));
+                    let (l, r) = quad.iter().fold((f32::MAX, f32::MIN), |(l, r), p| (l.min(p.0), r.max(p.0)));
+                    let (t0, b0) = quad.iter().fold((f32::MAX, f32::MIN), |(t, b), p| (t.min(p.1), b.max(p.1)));
+                    let (x0, y0) = ((l * scale).floor() as i32 - 1, (t0 * scale).floor() as i32 - 1);
+                    let (x1, y1) = ((r * scale).ceil() as i32 + 1, (b0 * scale).ceil() as i32 + 1);
+                    let (w, h) = ((x1 - x0).max(1) as u32, (y1 - y0).max(1) as u32);
+                    let at = Bounds { origin: point(px(x0 as f32 / scale), px(y0 as f32 / scale)), size: size(px(w as f32 / scale), px(h as f32 / scale)) };
+                    // Warped off the UI thread (about 10 ms for a large cover); the last frame shows meanwhile.
+                    self.cover.busy = true;
+                    let image = image.clone();
+                    self.bg(cx, move || warp(&image, quad, (x0, y0, w, h), scale, radius, side), move |this, frame, _| {
+                        this.cover.busy = false;
+                        if this.cover.open.is_none() {
+                            this.cover.retired.push(frame);
+                        } else if let Some((_, _, old)) = this.cover.warped.replace((key, at, frame)) {
+                            this.cover.retired.push(old);
+                        }
+                    });
+                }
+                if self.cover.busy || self.cover.warped.as_ref().is_some_and(|(k, _, _)| *k != key) {
+                    window.request_animation_frame();
+                }
+                self.cover.warped.as_ref().map(|(_, at, frame)| (*at, frame.clone()))
+            }
+            _ => None,
+        };
 
         Some(
             div()
@@ -185,7 +296,18 @@ impl Anora {
                         .shadow(vec![BoxShadow { color: hsla(0.0, 0.0, 0.0, 0.5 * t), offset: point(px(0.0), px(18.0)), blur_radius: px(60.0), spread_radius: px(-8.0), inset: false }]),
                 )
                 .when_some(image, |d, image| {
-                    d.child(canvas(|_, _, _| {}, move |_, _, window, _| paint_tilted(&image, b, tilt, radius, window)).absolute().inset_0())
+                    d.child(
+                        canvas(|_, _, _| {}, move |_, _, window, _| match &warped {
+                            Some((at, frame)) => {
+                                let _ = window.paint_image(*at, *at, Corners::default(), frame.clone(), 0, false);
+                            }
+                            None => {
+                                let _ = window.paint_image(b, b, Corners::all(px(radius)), image.clone(), 0, false);
+                            }
+                        })
+                        .absolute()
+                        .inset_0(),
+                    )
                 })
                 .into_any_element(),
         )
@@ -194,7 +316,7 @@ impl Anora {
 
 #[cfg(test)]
 mod tests {
-    use super::{angles, project};
+    use super::{adjugate, angles, apply, project, square_to_quad};
 
     #[test]
     fn bottom_right_presses_in_top_left_rises() {
@@ -207,5 +329,22 @@ mod tests {
         assert!(dist(tilted(0.0, 0.0)) > dist(flat(0.0, 0.0)));
         assert!(dist(tilted(1.0, 1.0)) < dist(flat(1.0, 1.0)));
         assert_eq!(angles(0.0, 0.0), (0.0, 0.0));
+    }
+
+    #[test]
+    fn warp_map_round_trips() {
+        let (ax, ay) = angles(0.9, -0.7);
+        let quad = [(0.0, 0.0), (1.0, 0.0), (1.0, 1.0), (0.0, 1.0)].map(|(u, v)| project(u, v, ax, ay, 500.0, (300.0, 300.0)));
+        let m = square_to_quad(quad);
+        let inv = adjugate(m);
+        for (u, v) in [(0.0, 0.0), (1.0, 1.0), (0.25, 0.8), (0.5, 0.5)] {
+            // The map is the projection (a plane seen in perspective is a homography)…
+            let (x, y) = apply(&m, u, v);
+            let (px, py) = project(u, v, ax, ay, 500.0, (300.0, 300.0));
+            assert!((x - px).abs() < 0.05 && (y - py).abs() < 0.05, "{u},{v}: {x},{y} vs {px},{py}");
+            // …and the inverse brings a screen point back to the cover.
+            let (u2, v2) = apply(&inv, x, y);
+            assert!((u - u2).abs() < 1e-3 && (v - v2).abs() < 1e-3);
+        }
     }
 }
