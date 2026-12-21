@@ -451,7 +451,14 @@ pub fn track_row(app: &mut Anora, ctx: &RowContext, i: usize, cx: &mut Context<A
                 if unavailable || this.take_drag_click() {
                     return;
                 }
-                let _ = ev;
+                // Single-click already starts playback; ignore the second click of a
+                // double-click on the same song so it doesn't cancel and restart the load.
+                if ev.click_count() >= 2
+                    && this.player.current().is_some_and(|e| e.track.video_id == t_click.video_id)
+                    && this.is_playing()
+                {
+                    return;
+                }
                 // An extension song that can't stream is offered for download instead.
                 if t_click.video_id.starts_with("plugin:") && t_click.local_path.is_none() && this.db.downloaded_path(&t_click.video_id).is_none() && this.plugin_stream_for(&t_click).is_none() {
                     this.open_plugin_download(vec![t_click.clone()], cx);

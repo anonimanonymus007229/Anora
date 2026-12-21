@@ -9,11 +9,17 @@
 //! `audio/mp4` renditions are preferred: itag 141 (256 kbps, Premium) when
 //! offered, else 140 (128 kbps).
 
+use std::time::{Duration, Instant};
+
 use anyhow::{Context, Result, bail};
 use serde_json::{Value, json};
 
 use super::{YouTube, parse::at};
 use crate::http;
+
+/// Stream URLs stay valid for hours; reuse them for 30 min (evicted on 401/403).
+const STREAM_CACHE_TTL: Duration = Duration::from_secs(30 * 60);
+const STREAM_CACHE_MAX: usize = 128;
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct ResolvedStream {
@@ -169,6 +175,13 @@ impl YouTube {
         *self.player_visitor.write() = None;
     }
 
+    /// Warms up the anonymous visitor id and TLS connection in the background
+    /// so the first song doesn't stall waiting for `/visitor_id`.
+    pub fn prewarm_player_visitor(&self) -> Result<()> {
+        let _ = self.player_visitor()?;
+        Ok(())
+    }
+
     fn player_visitor(&self) -> Result<String> {
         if let Some(v) = self.player_visitor.read().clone() {
             return Ok(v);
@@ -176,24 +189,51 @@ impl YouTube {
         self.new_player_visitor()
     }
 
-    /// A playable audio URL that googlevideo has been seen to serve. A refused
-    /// one (403) is asked for again with a new visitor id, then with the other
-    /// client, before giving up.
-    pub fn resolve_stream(&self, video_id: &str) -> Result<ResolvedStream> {
-        let mut refused = 0;
-        loop {
-            let skip = refused.min(CLIENTS.len() - 1);
-            let s = self.resolve_with(video_id, &CLIENTS[skip..])?;
-            match served(&s.url) {
-                Some(code) if refused < 2 => {
-                    log::warn!("stream for {video_id} refused ({code}, {}); asking again with a new visitor id", s.client);
-                    refused += 1;
-                    let _ = self.new_player_visitor();
+    /// Drops a cached stream URL (e.g. after googlevideo returned 401/403).
+    pub fn invalidate_stream(&self, video_id: &str) {
+        self.stream_cache.write().remove(video_id);
+    }
+
+    fn cached_stream(&self, video_id: &str) -> Option<ResolvedStream> {
+        let now = Instant::now();
+        let cache = self.stream_cache.read();
+        cache.get(video_id).and_then(|(at, s)| (now.duration_since(*at) < STREAM_CACHE_TTL).then(|| s.clone()))
+    }
+
+    fn store_stream(&self, video_id: &str, stream: &ResolvedStream) {
+        let now = Instant::now();
+        let mut cache = self.stream_cache.write();
+        if cache.len() >= STREAM_CACHE_MAX {
+            cache.retain(|_, (at, _)| now.duration_since(*at) < STREAM_CACHE_TTL);
+            if cache.len() >= STREAM_CACHE_MAX {
+                if let Some(oldest) = cache.iter().min_by_key(|(_, (at, _))| *at).map(|(k, _)| k.clone()) {
+                    cache.remove(&oldest);
                 }
-                Some(code) => bail!("YouTube refused the audio stream (status {code}); try again in a moment"),
-                None => return Ok(s),
             }
         }
+        cache.insert(video_id.to_string(), (now, stream.clone()));
+    }
+
+    /// A playable audio URL, served from the short-lived cache when available.
+    /// Avoids a serial pre-flight `served()` probe; the audio source's actual
+    /// first range request detects any 401/403 and triggers `resolve_stream_fresh`.
+    pub fn resolve_stream(&self, video_id: &str) -> Result<ResolvedStream> {
+        if let Some(s) = self.cached_stream(video_id) {
+            return Ok(s);
+        }
+        let s = self.resolve_with(video_id, &CLIENTS)?;
+        self.store_stream(video_id, &s);
+        Ok(s)
+    }
+
+    /// Bypasses the stream cache and tries clients starting at `skip_clients`
+    /// (used after googlevideo refused a URL with 401/403).
+    pub fn resolve_stream_fresh(&self, video_id: &str, skip_clients: usize) -> Result<ResolvedStream> {
+        self.invalidate_stream(video_id);
+        let skip = skip_clients.min(CLIENTS.len() - 1);
+        let s = self.resolve_with(video_id, &CLIENTS[skip..])?;
+        self.store_stream(video_id, &s);
+        Ok(s)
     }
 
     /// Walks the clients until one answers with a playable audio URL.
@@ -242,18 +282,6 @@ impl YouTube {
             bail!(Unplayable { reason, age_gated });
         }
         bail!(last)
-    }
-}
-
-/// `Some(status)` when googlevideo refuses the stream; `None` when it serves
-/// it, or the check itself failed (the player will find out). The byte asked
-/// for ends where the player's first 1 MiB read does: a refusing session can
-/// still answer for the very first byte.
-fn served(url: &str) -> Option<u16> {
-    const FIRST_READ_END: u64 = (1 << 20) - 1;
-    match http::agent().get(url).set("Range", &format!("bytes={}-{FIRST_READ_END}", FIRST_READ_END - 1023)).call() {
-        Err(ureq::Error::Status(code @ (401 | 403), _)) => Some(code),
-        _ => None,
     }
 }
 

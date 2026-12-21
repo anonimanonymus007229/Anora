@@ -226,9 +226,10 @@ pub struct Anora {
     pub prepared_next: Option<String>,
     /// The song whose next one was got ready near its end (preloading off).
     pub late_prepared: Option<String>,
-    /// The queue entry already given a second try after YouTube refused its
-    /// stream, so a refusal that sticks moves on instead of looping.
-    pub stream_retried: Option<String>,
+    /// The queue entry currently being retried after YouTube refused its
+    /// stream: `(entry_id, attempts_used)`. Caps retries so a persistent
+    /// refusal moves on instead of looping.
+    pub stream_retry: Option<(String, u32)>,
     pub accounts: Accounts,
     /// The browser-extension bridge (None when its port was busy).
     pub bridge: Option<auth::bridge::Bridge>,
@@ -512,7 +513,7 @@ impl Anora {
             load_seq: 0,
             prepared_next: None,
             late_prepared: None,
-            stream_retried: None,
+            stream_retry: None,
             accounts: Accounts::default(),
             bridge: None,
             bridge_error: None,
@@ -718,6 +719,12 @@ impl Anora {
         }
         app.ensure_page(cx);
         app.start_ticker(cx);
+        // Warm up the anonymous player visitor id and TLS pool off the UI thread
+        // so the first song played doesn't wait ~0.7–1.1 s on `/visitor_id`.
+        let yt = app.yt.clone();
+        app.bg(cx, move || {
+            let _ = yt.prewarm_player_visitor();
+        }, |_, _, _| {});
         app.start_update_checks(cx);
         app.start_tray(window, cx);
         window.focus(&app.focus, cx);

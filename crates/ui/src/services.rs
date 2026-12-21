@@ -777,6 +777,7 @@ impl Anora {
             plays: None,
             unavailable: None,
             local_path: None,
+            video: None,
         })
     }
 
@@ -1401,6 +1402,7 @@ impl Anora {
             plays: None,
             unavailable: None,
             local_path: None,
+            video: None,
         }
     }
 
@@ -1859,6 +1861,7 @@ mod local_match_tests {
             plays: None,
             unavailable: None,
             local_path: Some(format!("C:/m/{title}.flac")),
+            video: Some(false),
         };
         (match_title(title), providers::youtube::fold_title(artist), secs, t)
     }

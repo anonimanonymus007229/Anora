@@ -60,6 +60,7 @@ impl SpotifyTrack {
             plays: None,
             unavailable: Some(Unavailable::Matching),
             local_path: None,
+            video: Some(false),
         }
     }
 }

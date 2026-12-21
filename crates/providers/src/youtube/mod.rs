@@ -12,7 +12,8 @@ pub mod artwork;
 pub mod parse;
 pub mod player;
 
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::collections::HashMap;
+use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
 use anyhow::{Context, Result, bail};
 use model::*;
@@ -121,6 +122,9 @@ pub struct YouTube {
     /// pairing that with anonymous stream requests can get every stream of
     /// the session refused (403) until Anora restarts.
     pub(crate) player_visitor: RwLock<Option<String>>,
+    /// Short-lived cache of resolved stream URLs so replaying or jumping back
+    /// skips the `player` round-trip. Evicted immediately on 401/403.
+    pub(crate) stream_cache: RwLock<HashMap<String, (Instant, player::ResolvedStream)>>,
     credentials: RwLock<Option<Credentials>>,
 }
 
@@ -137,6 +141,7 @@ impl YouTube {
             gl: RwLock::new(String::new()),
             visitor_data: RwLock::new(None),
             player_visitor: RwLock::new(None),
+            stream_cache: RwLock::new(HashMap::new()),
             credentials: RwLock::new(None),
         };
         yt.set_locale(hl, gl);

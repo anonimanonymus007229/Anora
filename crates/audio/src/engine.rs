@@ -301,7 +301,9 @@ fn decode(deck: &Deck, spec: &TrackSpec, p: &DeckParams) -> Result<()> {
             t.seconds as f64 + t.frac
         }).map(|d| d + src_offset).or(spec.duration_hint);
         if let Some(d) = duration {
-            *deck.duration.lock() = Some(d);
+            if src_offset == 0.0 || deck.duration().is_none() {
+                *deck.duration.lock() = Some(d);
+            }
         }
         let info = DecodedInfo {
             codec: symphonia::default::get_codecs().get_codec(cp.codec).map(|d| d.short_name.to_string()).unwrap_or_else(|| "unknown".into()),

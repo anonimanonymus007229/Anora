@@ -450,6 +450,7 @@ mod tests {
             plays: None,
             unavailable: None,
             local_path: None,
+            video: None,
         }
     }
 

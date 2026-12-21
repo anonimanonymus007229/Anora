@@ -35,7 +35,7 @@ type PluginSource = (Arc<providers::plugins::PluginRuntime>, providers::plugins:
 /// Extension providers that play songs: the last place an age-restricted song is looked for.
 type Streamers = Vec<(Arc<providers::plugins::PluginRuntime>, String)>;
 
-fn resolve(yt: &YouTube, db: &Database, modules: &[ModuleEntry], module: Option<(ModuleEntry, ModuleTrack)>, plugin: Option<PluginSource>, streamers: Streamers, track: &Track, local_everywhere: bool) -> Result<Resolved> {
+fn resolve(yt: &YouTube, db: &Database, modules: &[ModuleEntry], module: Option<(ModuleEntry, ModuleTrack)>, plugin: Option<PluginSource>, streamers: Streamers, track: &Track, local_everywhere: bool, stream_retry: u32) -> Result<Resolved> {
     if let Some(path) = &track.local_path {
         if std::path::Path::new(path).exists() {
             return Ok(local_file(path, track.duration_sec));
@@ -56,7 +56,7 @@ fn resolve(yt: &YouTube, db: &Database, modules: &[ModuleEntry], module: Option<
     if let Some((entry, mt)) = module {
         return resolve_module(entry, &mt);
     }
-    resolve_youtube(yt, db, modules, plugin, streamers, track)
+    resolve_youtube(yt, db, modules, plugin, streamers, track, stream_retry)
 }
 
 fn local_file(path: &str, duration_sec: Option<u32>) -> Resolved {
@@ -109,7 +109,7 @@ fn resolve_module(entry: ModuleEntry, mt: &ModuleTrack) -> Result<Resolved> {
     }
 }
 
-fn resolve_youtube(yt: &YouTube, db: &Database, modules: &[ModuleEntry], plugin: Option<PluginSource>, streamers: Streamers, track: &Track) -> Result<Resolved> {
+fn resolve_youtube(yt: &YouTube, db: &Database, modules: &[ModuleEntry], plugin: Option<PluginSource>, streamers: Streamers, track: &Track, stream_retry: u32) -> Result<Resolved> {
     if track.video_id.starts_with("spotify:") {
         bail!("Still finding this song on YouTube Music");
     }
@@ -139,9 +139,32 @@ fn resolve_youtube(yt: &YouTube, db: &Database, modules: &[ModuleEntry], plugin:
     } else {
         track.clone()
     };
-    let song = song_for_video(yt, db, &search_yt);
+    let resolve_id = |id: &str| {
+        if stream_retry == 0 {
+            yt.resolve_stream(id)
+        } else {
+            yt.resolve_stream_fresh(id, (stream_retry - 1) as usize)
+        }
+    };
+    // Known audio songs (`video == Some(false)`) skip the `/next` round-trip
+    // entirely. For unknown/video entries, hit the cache first; on a miss,
+    // look up the song version in parallel with resolving the stream.
+    let (song, stream_res) = if stream_retry > 0 || search_yt.video == Some(false) {
+        (None, resolve_id(&search_yt.video_id))
+    } else if let Some(cached) = cached_song_for_video(db, &search_yt.video_id) {
+        let target = cached.as_ref().unwrap_or(&search_yt);
+        (cached.clone(), resolve_id(&target.video_id))
+    } else {
+        let (song, first) = std::thread::scope(|scope| {
+            let s_handle = scope.spawn(|| song_for_video(yt, db, &search_yt));
+            let r_handle = scope.spawn(|| resolve_id(&search_yt.video_id));
+            (s_handle.join().ok().flatten(), r_handle.join().unwrap_or_else(|_| Err(anyhow::anyhow!("stream resolver panicked"))))
+        });
+        let res = if let Some(ref s) = song { resolve_id(&s.video_id) } else { first };
+        (song, res)
+    };
     let playing = song.as_ref().unwrap_or(&search_yt);
-    let s = match yt.resolve_stream(&playing.video_id) {
+    let s = match stream_res {
         Ok(s) => s,
         Err(e) if e.downcast_ref::<providers::youtube::player::Unplayable>().is_some_and(|u| u.age_gated) => {
             // YouTube age-restricts uploads, not songs: another upload of it (the
@@ -301,13 +324,21 @@ fn module_stand_in(modules: &[ModuleEntry], track: &Track) -> Option<(ModuleEntr
     None
 }
 
+/// Cached lookup result for `song_for_video`: `Some(Some(song))` when a
+/// video maps to an album song, `Some(None)` when cached as having no swap,
+/// and `None` on a cache miss.
+fn cached_song_for_video(db: &Database, video_id: &str) -> Option<Option<Track>> {
+    let key = format!("song-for-video-v2:{video_id}");
+    db.cache_get(&key).and_then(|saved| serde_json::from_str::<Option<Track>>(&saved).ok())
+}
+
 /// The song to play for a music video, so lyrics timed to the song line up.
 /// Remembered: a video's song for 30 days, "no song" for a day.
 fn song_for_video(yt: &YouTube, db: &Database, track: &Track) -> Option<Track> {
     // v2: titles now match without their punctuation, so earlier misses are asked again.
     let key = format!("song-for-video-v2:{}", track.video_id);
-    if let Some(saved) = db.cache_get(&key) {
-        return serde_json::from_str::<Option<Track>>(&saved).ok().flatten();
+    if let Some(cached) = cached_song_for_video(db, &track.video_id) {
+        return cached;
     }
     match yt.song_for_video(track) {
         Ok(song) => {
@@ -395,8 +426,9 @@ impl Anora {
         let plugin = self.plugin_stream_for(&entry.track);
         let streamers = self.plugin_streamers();
         let everywhere = self.settings.library.local_everywhere;
+        let stream_retry = self.stream_retry.as_ref().filter(|(id, _)| *id == entry.entry_id).map(|(_, n)| *n).unwrap_or(0);
         let track = entry.track.clone();
-        self.bg(cx, move || resolve(&yt, &db, &modules, module, plugin, streamers, &track, everywhere), move |this, res, cx| {
+        self.bg(cx, move || resolve(&yt, &db, &modules, module, plugin, streamers, &track, everywhere, stream_retry), move |this, res, cx| {
             if this.load_seq != seq {
                 return;
             }
@@ -431,13 +463,17 @@ impl Anora {
     }
 
     fn on_unplayable(&mut self, message: String, cx: &mut Context<Self>) {
-        // YouTube refusing a stream is about this session's visitor id, not
-        // the song: ask once more with a new one before giving up on it.
+        // YouTube refusing a stream is about this session's visitor id or
+        // player client, not the song: retry with a fresh visitor id, then
+        // with the fallback client (ANDROID_VR), before giving up.
         if message.contains("status 403") || message.contains("status 401") {
             if let Some(entry) = self.player.current().cloned() {
-                if self.stream_retried.as_deref() != Some(entry.entry_id.as_str()) {
-                    log::warn!("stream refused while playing; trying {} again with a new visitor id", entry.track.video_id);
-                    self.stream_retried = Some(entry.entry_id);
+                let attempts = self.stream_retry.as_ref().filter(|(id, _)| *id == entry.entry_id).map(|(_, n)| *n).unwrap_or(0);
+                if attempts < 2 {
+                    let next = attempts + 1;
+                    log::warn!("stream refused while playing; retry {next}/2 for {} with a new visitor id", entry.track.video_id);
+                    self.stream_retry = Some((entry.entry_id, next));
+                    self.yt.invalidate_stream(&entry.track.video_id);
                     self.yt.renew_player_visitor();
                     let at = self.player.position_sec;
                     self.load_current(true, at, cx);
@@ -494,7 +530,7 @@ impl Anora {
         let streamers = self.plugin_streamers();
         let everywhere = self.settings.library.local_everywhere;
         let track = entry.track.clone();
-        self.bg(cx, move || resolve(&yt, &db, &modules, module, plugin, streamers, &track, everywhere), move |this, res, cx| {
+        self.bg(cx, move || resolve(&yt, &db, &modules, module, plugin, streamers, &track, everywhere, 0), move |this, res, cx| {
             if this.prepared_next.as_deref() != Some(entry.entry_id.as_str()) {
                 return;
             }
@@ -970,6 +1006,9 @@ impl Anora {
         match ev {
             Event::Loaded { key, info } => {
                 if Some(&key) == current.as_ref() {
+                    if self.stream_retry.as_ref().is_some_and(|(id, _)| *id == key) {
+                        self.stream_retry = None;
+                    }
                     if let Some(stats) = self.stats.as_mut() {
                         stats.sample_rate_hz = Some(info.sample_rate_hz);
                         if info.bit_depth.is_some() {
@@ -1060,7 +1099,7 @@ impl Anora {
         let streamers = self.plugin_streamers();
         let everywhere = self.settings.library.local_everywhere;
         let id = entry.entry_id.clone();
-        self.bg(cx, move || resolve(&yt, &db, &modules, module, plugin, streamers, &entry.track, everywhere).map(|r| (r.stats, r.duration)), move |this, res, _| {
+        self.bg(cx, move || resolve(&yt, &db, &modules, module, plugin, streamers, &entry.track, everywhere, 0).map(|r| (r.stats, r.duration)), move |this, res, _| {
             if this.player.current().map(|e| e.entry_id == id).unwrap_or(false) {
                 if let Ok((mut stats, duration)) = res {
                     if let Some(info) = &this.snapshot.info {
@@ -1374,6 +1413,7 @@ mod scrobble_artist_tests {
             plays: None,
             unavailable: None,
             local_path: None,
+            video: None,
         }
     }
 
@@ -1445,6 +1485,7 @@ mod tests {
             plays: None,
             unavailable: None,
             local_path: None,
+            video: None,
         }
     }
 

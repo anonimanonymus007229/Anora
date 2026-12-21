@@ -66,6 +66,7 @@ impl MusicItem {
             plays: None,
             unavailable: None,
             local_path: None,
+            video: matches!(self.kind, ItemKind::Song | ItemKind::Video).then_some(self.kind == ItemKind::Video),
         })
     }
 }
@@ -125,6 +126,10 @@ pub struct Track {
     /// Set for files from the local library and finished downloads.
     #[serde(default)]
     pub local_path: Option<String>,
+    /// Whether YouTube Music labelled this entry as a music video (`Some(true)`)
+    /// or a song (`Some(false)`); `None` when unknown (older caches, local files).
+    #[serde(default)]
+    pub video: Option<bool>,
 }
 
 impl Track {
