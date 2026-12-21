@@ -377,9 +377,22 @@ pub fn artist_links(
     color: Hsla,
     cx: &mut Context<Anora>,
 ) -> AnyElement {
+    artist_links_styled(id_prefix, artists, conjunction, ty::BODY, color, cx)
+}
+
+/// Like [`artist_links`], using the given type style (e.g. `ty::TITLE_2` in
+/// album/single/playlist headers).
+pub fn artist_links_styled(
+    id_prefix: impl AsRef<str>,
+    artists: &[model::ArtistRef],
+    conjunction: bool,
+    style: crate::theme::Type,
+    color: Hsla,
+    cx: &mut Context<Anora>,
+) -> AnyElement {
     let prefix = id_prefix.as_ref();
     if artists.is_empty() {
-        return div().truncate().ty(ty::BODY).text_color(color).into_any_element();
+        return div().truncate().ty(style).text_color(color).into_any_element();
     }
     if artists.len() == 1 {
         let a = &artists[0];
@@ -387,12 +400,12 @@ pub fn artist_links(
         return div()
             .flex()
             .min_w_0()
-            .ty(ty::BODY)
+            .ty(style)
             .text_color(color)
             .child(inline_nav_link(SharedString::from(format!("{prefix}-artist-0")), a.name.clone(), route, true, cx))
             .into_any_element();
     }
-    let mut line = div().flex().min_w_0().overflow_hidden().whitespace_nowrap().ty(ty::BODY).text_color(color);
+    let mut line = div().flex().min_w_0().overflow_hidden().whitespace_nowrap().ty(style).text_color(color);
     for (i, a) in artists.iter().enumerate() {
         if i > 0 {
             let sep = if conjunction && i + 1 == artists.len() { " & " } else { ", " };

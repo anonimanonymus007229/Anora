@@ -97,8 +97,6 @@ impl Anora {
         let all = tracks.len();
         let tracks = self.filter_by_query(&tracks, cx);
         let no_match = self.list_query(cx).filter(|_| tracks.is_empty());
-        let artist_link = header.artists.iter().find_map(|a| a.id.clone());
-        let artist_line = if header.artists.is_empty() { header.subtitle.clone() } else { model::join_artists(&header.artists) };
         let (t1, t2, t3, s1) = (tracks.clone(), tracks.clone(), tracks.clone(), source.clone());
         let s2 = source.clone();
         let ctx = RowContext { id: "collection", tracks: tracks.clone(), source, show_art: !album, show_album: !album, numbered: album };
@@ -150,19 +148,11 @@ impl Anora {
                             .min_w_0()
                             .flex_1()
                             .child(div().ty(ty::LARGE_TITLE_EMPHASIZED).text_color(title_c).line_clamp(2).child(header.title.clone()))
-                            .child(
-                                div()
-                                    .id("header-artist")
-                                    .ty(ty::TITLE_2)
-                                    .text_color(p.key)
-                                    .when(artist_link.is_some(), |d| d.cursor_pointer().hover(|s| s.underline()))
-                                    .child(artist_line)
-                                    .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
-                                        if let Some(id) = artist_link.clone() {
-                                            this.navigate(Route::Artist { id }, cx);
-                                        }
-                                    })),
-                            )
+                            .child(if header.artists.is_empty() {
+                                div().min_w_0().truncate().ty(ty::TITLE_2).text_color(p.key).child(header.subtitle.clone()).into_any_element()
+                            } else {
+                                artist_links_styled("header", &header.artists, true, ty::TITLE_2, p.key, cx)
+                            })
                             .child(div().ty(ty::CALLOUT_EMPHASIZED).text_color(sub_c).child(header.meta.clone()))
                             .when_some(header.description.clone(), |d, desc| {
                                 d.child(div().pt(px(6.0)).max_w(px(640.0)).line_clamp(3).ty(ty::BODY_TALL).text_color(sub_c).child(desc))

@@ -281,9 +281,11 @@ impl Anora {
                 .when_some(quality, |d, (glyph, _label)| d.child(svg().path(crate::assets::web_icon(glyph)).w(px(15.0)).h(px(8.0)).ml(px(6.0)).flex_none().text_color(p.primary.opacity(0.75))))
                 .into_any_element()
         };
+        let artists = self.player.current().map(|e| e.track.artists.clone()).unwrap_or_default();
         let second_line = match error {
             Some(e) => div().truncate().ty(ty::CALLOUT_MEDIUM).text_color(p.key).child(e).into_any_element(),
             None if np.artist.is_empty() && loading => div().mt(px(3.0)).h(px(8.0)).w(px(72.0)).rounded(px(1000.0)).bg(p.quinary).into_any_element(),
+            None if !artists.is_empty() => artist_links_styled("lcd", &artists, true, ty::CALLOUT_MEDIUM, p.secondary, cx),
             None => div().truncate().ty(ty::CALLOUT_MEDIUM).text_color(p.secondary).child(np.artist.clone()).into_any_element(),
         };
 
